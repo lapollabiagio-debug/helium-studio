@@ -262,6 +262,7 @@ export function App() {
   );
 
   const voice = useVoiceCapture({
+    preferDirectAudio: !demoMode,
     onTranscriptCommand: (transcript) => {
       void executeTextOrVoiceCommand(transcript, 'voice');
     },
@@ -275,7 +276,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       e.preventDefault();
       void voice.startPushToTalk();
     };
@@ -283,9 +284,9 @@ export function App() {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       e.preventDefault();
-      voice.stopPushToTalk();
+      voice.releasePushToTalk(true);
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -431,10 +432,16 @@ export function App() {
             isContinuous={voice.isContinuous}
             isHumming={voice.isHumming}
             speechSupported={voice.speechSupported}
+            directAudioMode={!demoMode}
             interimTranscript={voice.interimTranscript}
             voiceError={voice.voiceError}
+            micLevel={voice.micLevel}
+            micStatusNote={voice.micStatusNote}
+            inputDevices={voice.inputDevices}
+            selectedDeviceId={voice.selectedDeviceId}
+            onSelectDevice={voice.setSelectedDeviceId}
             onStartPtt={() => void voice.startPushToTalk()}
-            onStopPtt={voice.stopPushToTalk}
+            onReleasePtt={() => voice.releasePushToTalk(false)}
             onToggleContinuous={voice.toggleContinuous}
             onToggleHum={() => void voice.toggleHumCapture()}
             onSubmitText={(txt) => void executeTextOrVoiceCommand(txt, 'text')}

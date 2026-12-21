@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Mic, MicOff, Music, Radio, Send, Sparkles } from 'lucide-react';
+import type { AudioInputDevice } from '../hooks/useVoiceCapture';
 
 interface VoiceCommandBarProps {
   isBusy: boolean;
@@ -7,10 +8,16 @@ interface VoiceCommandBarProps {
   isContinuous: boolean;
   isHumming: boolean;
   speechSupported: boolean;
+  directAudioMode: boolean;
   interimTranscript: string;
   voiceError: string | null;
+  micLevel: number;
+  micStatusNote: string;
+  inputDevices: AudioInputDevice[];
+  selectedDeviceId: string;
+  onSelectDevice: (deviceId: string) => void;
   onStartPtt: () => void;
-  onStopPtt: () => void;
+  onReleasePtt: () => void;
   onToggleContinuous: () => void;
   onToggleHum: () => void;
   onSubmitText: (text: string) => void;
@@ -31,10 +38,16 @@ export function VoiceCommandBar({
   isContinuous,
   isHumming,
   speechSupported,
+  directAudioMode,
   interimTranscript,
   voiceError,
+  micLevel,
+  micStatusNote,
+  inputDevices,
+  selectedDeviceId,
+  onSelectDevice,
   onStartPtt,
-  onStopPtt,
+  onReleasePtt,
   onToggleContinuous,
   onToggleHum,
   onSubmitText,
@@ -49,6 +62,8 @@ export function VoiceCommandBar({
     setText('');
   };
 
+  const micActive = isPttActive || isHumming;
+
   return (
     <section className="rack-panel" aria-label="Gemini Helium Voice and Command Console">
       <div className="rack-header">
@@ -56,15 +71,36 @@ export function VoiceCommandBar({
           <Sparkles size={13} color="var(--cyan)" />
           <span>Gemini Helium Live Command Console</span>
         </h2>
-        <span
-          style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 10.5,
-            color: 'var(--text-muted)',
-          }}
-        >
-          HOLD SPACEBAR FOR PUSH-TO-TALK
-        </span>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {inputDevices.length > 0 && (
+            <select
+              id="select-mic-device"
+              aria-label="Microphone Input Device"
+              className="studio-select"
+              style={{ width: 190, height: 24, fontSize: 10.5 }}
+              value={selectedDeviceId}
+              onChange={(e) => onSelectDevice(e.target.value)}
+            >
+              <option value="">Default System Mic</option>
+              {inputDevices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          )}
+          <span
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: 10.5,
+              color: 'var(--text-muted)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {directAudioMode ? 'DIRECT HELIUM AUDIO' : 'BROWSER SPEECH'}
+          </span>
+        </div>
       </div>
 
       <div className="voice-console">
@@ -77,15 +113,13 @@ export function VoiceCommandBar({
               e.preventDefault();
               onStartPtt();
             }}
-            onPointerUp={() => onStopPtt()}
-            onPointerLeave={() => {
-              if (isPttActive) onStopPtt();
-            }}
-            onPointerCancel={() => onStopPtt()}
+            onPointerUp={() => onReleasePtt()}
+            onPointerCancel={() => onReleasePtt()}
             disabled={isHumming}
+            title="Click to start/stop, or press and hold (or hold SPACEBAR)"
           >
             <Mic size={16} />
-            <span>{isPttActive ? 'Listening... Release to Send' : 'Hold to Talk'}</span>
+            <span>{isPttActive ? 'Recording... Click or Release' : 'Talk / Hold to Talk'}</span>
             <span className="kbd-hint">SPACE</span>
           </button>
 
@@ -97,8 +131,8 @@ export function VoiceCommandBar({
             aria-pressed={isContinuous}
             title={
               speechSupported
-                ? 'Toggle hands-free continuous voice listening'
-                : 'Browser SpeechRecognition unavailable — use Hold to Talk or text input'
+                ? 'Toggle hands-free continuous voice listening (Chrome / Edge)'
+                : 'Continuous SpeechRecognition requires Chrome/Edge — use Talk / Hold to Talk'
             }
           >
             {isContinuous ? <Radio size={15} /> : <MicOff size={15} />}
@@ -117,6 +151,22 @@ export function VoiceCommandBar({
             <span>{isHumming ? 'Stop & Transcribe Hum' : 'Hum Melody'}</span>
           </button>
 
+          {micActive && (
+            <div
+              className="mic-meter-pill"
+              title="Live microphone input level"
+              aria-label="Live microphone input level"
+            >
+              <span className="mic-meter-label">MIC IN</span>
+              <div className="mic-meter-bar">
+                <div
+                  className="mic-meter-fill"
+                  style={{ width: `${Math.max(4, Math.round(micLevel * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           <div
             className={`voice-status-text ${
               voiceError ? 'is-error' : isPttActive || isContinuous || isHumming ? 'is-live' : ''
@@ -125,15 +175,13 @@ export function VoiceCommandBar({
           >
             {voiceError
               ? voiceError
-              : isHumming
-                ? 'Recording melody clip for Gemini Helium...'
-                : interimTranscript
-                  ? `"${interimTranscript}"`
-                  : isContinuous
-                    ? 'Mic armed — speak a command anytime'
-                    : isBusy
-                      ? 'Compiling actions with Gemini Helium...'
-                      : 'Ready for voice or text'}
+              : interimTranscript
+                ? `"${interimTranscript}"`
+                : micStatusNote
+                  ? micStatusNote
+                  : isBusy
+                    ? 'Compiling actions with Gemini Helium...'
+                    : 'Click Talk (or hold SPACE) to speak a command'}
           </div>
         </div>
 

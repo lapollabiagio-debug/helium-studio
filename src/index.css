@@ -943,6 +943,38 @@ input[type='range'].studio-slider::-webkit-slider-thumb:hover {
   color: #ffffff;
 }
 
+.mic-meter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--bg-well);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.mic-meter-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--emerald);
+}
+
+.mic-meter-bar {
+  width: 66px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.mic-meter-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--emerald) 0%, var(--amber) 75%, var(--coral) 100%);
+  transition: width 45ms linear;
+}
+
 .voice-status-text {
   margin-left: auto;
   font-family: var(--font-mono);
