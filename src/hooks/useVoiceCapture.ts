@@ -115,7 +115,7 @@ export function useVoiceCapture({
   const activeRecordingModeRef = useRef<'command' | 'hum' | null>(null);
   const peakMicLevelRef = useRef(0);
 
-  // Live microphone level meter nodes
+  // Live microphone level meter nodes (only used during MediaRecorder direct audio capture)
   const meterCtxRef = useRef<AudioContext | null>(null);
   const meterRafRef = useRef<number>(0);
 
@@ -219,19 +219,21 @@ export function useVoiceCapture({
         meterCtxRef.current = ctx;
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
+        analyser.fftSize = 512;
         source.connect(analyser);
-        const buf = new Uint8Array(analyser.fftSize);
+        const buf = new Float32Array(analyser.fftSize);
 
         const tick = () => {
-          analyser.getByteTimeDomainData(buf);
+          analyser.getFloatTimeDomainData(buf);
+          let peak = 0;
           let sumSq = 0;
           for (let i = 0; i < buf.length; i += 1) {
-            const v = (buf[i] - 128) / 128;
+            const v = Math.abs(buf[i]);
+            if (v > peak) peak = v;
             sumSq += v * v;
           }
           const rms = Math.sqrt(sumSq / buf.length);
-          const scaled = Math.min(1, rms * 5.2);
+          const scaled = Math.min(1, Math.max(peak * 1.6, rms * 6));
           if (scaled > peakMicLevelRef.current) {
             peakMicLevelRef.current = scaled;
           }
@@ -247,7 +249,8 @@ export function useVoiceCapture({
   );
 
   /**
-   * Opens getUserMedia cleanly (guarantees Chrome mic permission prompt + live MIC IN meter + device list).
+   * Opens getUserMedia WITHOUT WebRTC echoCancellation/noiseSuppression so macOS CoreAudio
+   * never stalls or switches AirPods/Tone.js into broken VoiceProcessingIO mode.
    */
   const openMicStream = useCallback(async (): Promise<MediaStream | null> => {
     setVoiceError(null);
@@ -260,8 +263,8 @@ export function useVoiceCapture({
 
     try {
       const constraints: MediaTrackConstraints = {
-        echoCancellation: true,
-        noiseSuppression: true,
+        echoCancellation: false,
+        noiseSuppression: false,
         autoGainControl: true,
         ...(selectedDeviceIdRef.current ? { deviceId: { exact: selectedDeviceIdRef.current } } : {}),
       };
@@ -279,7 +282,7 @@ export function useVoiceCapture({
       stopMediaStream();
       const msg = err instanceof Error ? err.message : 'Microphone permission denied.';
       setVoiceError(
-        `Mic blocked (${msg}). In Chrome click the lock/tune icon next to localhost:5173 -> Allow Microphone, and check macOS System Settings -> Privacy & Security -> Microphone -> Chrome.`,
+        `Mic blocked (${msg}). In Chrome click the tune icon left of localhost:5173 -> Allow Microphone, and check macOS System Settings -> Privacy & Security -> Microphone -> Google Chrome.`,
       );
       return null;
     }
@@ -287,7 +290,7 @@ export function useVoiceCapture({
 
   const startAudioRecording = useCallback(
     async (mode: 'command' | 'hum') => {
-      setMicStatusNote('Requesting microphone...');
+      setMicStatusNote('Opening microphone...');
       const stream = await openMicStream();
       if (!stream) {
         setMicStatusNote('');
@@ -318,21 +321,21 @@ export function useVoiceCapture({
         const chunks = audioChunksRef.current;
         audioChunksRef.current = [];
         if (chunks.length === 0) {
-          setVoiceError('No audio captured. Check your selected microphone above.');
-          return;
-        }
-
-        if (peak < 0.015) {
-          setVoiceError(
-            'Mic received silence (0% input). Pick "MacBook Pro Microphone" in the dropdown above or check macOS System Settings -> Privacy & Security -> Microphone -> Google Chrome.',
-          );
+          setVoiceError('No audio captured. Check your selected microphone in the dropdown above.');
           return;
         }
 
         const finalMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0];
         const blob = new Blob(chunks, { type: finalMime });
-        if (blob.size < 600) {
-          setVoiceError('Recording was too short. Click Talk, speak a full sentence, then click Stop & Send.');
+        if (blob.size < 500) {
+          setVoiceError('Recording was too short. Click Start Talking, speak a phrase, then click Stop & Send.');
+          return;
+        }
+
+        if (peak < 0.004) {
+          setVoiceError(
+            'Selected mic input was completely silent. Pick "MacBook Pro Microphone" in the dropdown above and try again.',
+          );
           return;
         }
 
@@ -348,7 +351,7 @@ export function useVoiceCapture({
       setMicStatusNote(
         mode === 'hum'
           ? 'Hum/sing now, then click Stop & Transcribe'
-          : 'Speak your command, then click Stop & Send',
+          : 'Recording audio for Gemini Helium — speak, then click Stop & Send',
       );
       return true;
     },
@@ -384,15 +387,17 @@ export function useVoiceCapture({
     }
   }, []);
 
+  /**
+   * Runs Chrome Web Speech API cleanly WITHOUT holding a competing getUserMedia stream open
+   * (on macOS Chrome, concurrent getUserMedia + webkitSpeechRecognition starves speech recognition!).
+   */
   const startSpeechRecognition = useCallback(
     async (continuousMode: boolean) => {
       const Ctor = getSpeechRecognitionCtor();
       if (!Ctor) return false;
 
-      // Open mic stream first so Chrome prompts for permission & shows live MIC IN level!
-      const stream = await openMicStream();
-      if (!stream) return false;
-
+      // Release any open MediaStream so SpeechRecognition has exclusive macOS CoreAudio access!
+      stopMediaStream();
       stopSpeechRecognition();
       setVoiceError(null);
       setMicStatusNote('Starting Chrome speech recognition...');
@@ -407,13 +412,13 @@ export function useVoiceCapture({
       recognition.onaudiostart = () => {
         setMicStatusNote(
           continuousMode
-            ? 'Mic live — speak a studio command anytime'
-            : 'Mic live — speak now, then click Stop & Send',
+            ? 'Chrome mic live — speak a studio command anytime'
+            : 'Chrome mic live — speak clearly, then click Stop & Send',
         );
       };
 
       recognition.onspeechstart = () => {
-        setMicStatusNote('Hearing speech...');
+        setMicStatusNote('Hearing your voice...');
       };
 
       recognition.onresult = (event) => {
@@ -452,16 +457,12 @@ export function useVoiceCapture({
       recognition.onerror = (event) => {
         if (event.error === 'aborted') return;
         if (event.error === 'no-speech') {
-          setMicStatusNote(
-            peakMicLevelRef.current < 0.015
-              ? 'Mic input is 0% — pick your MacBook Mic in the dropdown above'
-              : 'No words recognized yet — speak clearly and pause',
-          );
+          setMicStatusNote('No speech detected yet — check your macOS default input mic & speak clearly');
           return;
         }
         if (event.error === 'network') {
           setVoiceError(
-            'Chrome Speech API returned a network error. Switch to LIVE HELIUM mode so Talk uses direct Gemini audio instead.',
+            'Chrome Speech API returned a network error. Switch header to LIVE HELIUM (with GEMINI_API_KEY in .env) so Start Talking uses direct mic audio instead.',
           );
         } else {
           setVoiceError(`Chrome Speech API error: ${event.error}`);
@@ -470,7 +471,6 @@ export function useVoiceCapture({
         setIsContinuous(false);
         pttRef.current = false;
         setIsPttActive(false);
-        stopMediaStream();
       };
 
       recognition.onend = () => {
@@ -480,29 +480,22 @@ export function useVoiceCapture({
           } catch {
             continuousRef.current = false;
             setIsContinuous(false);
-            stopMediaStream();
           }
           return;
         }
 
         if (!pttRef.current) {
           const finalCmd = (pendingPttTranscriptRef.current || latestInterimRef.current).trim();
-          const peak = peakMicLevelRef.current;
           pendingPttTranscriptRef.current = '';
           latestInterimRef.current = '';
           setInterimTranscript('');
           setMicStatusNote('');
-          stopMediaStream();
 
           if (finalCmd) {
             onTranscriptRef.current(finalCmd);
-          } else if (peak < 0.015) {
-            setVoiceError(
-              'Mic received silence (0% input). Pick "MacBook Pro Microphone" in the dropdown above or check macOS System Settings -> Privacy & Security -> Microphone -> Google Chrome.',
-            );
           } else {
             setVoiceError(
-              'Audio reached the mic, but Chrome Speech API returned no words. Switch to LIVE HELIUM mode for direct Gemini Helium audio transcription!',
+              'Chrome Speech API heard no words. Check macOS Sound -> Input (make sure MacBook Mic is selected, not iPhone), or switch to LIVE HELIUM mode for direct Gemini audio.',
             );
           }
         }
@@ -513,12 +506,11 @@ export function useVoiceCapture({
         recognition.start();
         return true;
       } catch {
-        stopMediaStream();
         setVoiceError('Unable to start browser speech recognition.');
         return false;
       }
     },
-    [openMicStream, stopMediaStream, stopSpeechRecognition],
+    [stopMediaStream, stopSpeechRecognition],
   );
 
   // Stop active Talk session
@@ -535,13 +527,11 @@ export function useVoiceCapture({
         try {
           rec.stop();
         } catch {
-          stopMediaStream();
+          // Ignore
         }
-      } else {
-        stopMediaStream();
       }
     }
-  }, [stopAudioRecording, stopMediaStream]);
+  }, [stopAudioRecording]);
 
   // Start Talk session (or toggle off if already active)
   const toggleTalk = useCallback(async () => {
@@ -556,7 +546,6 @@ export function useVoiceCapture({
       continuousRef.current = false;
       setIsContinuous(false);
       stopSpeechRecognition();
-      stopMediaStream();
     }
 
     pttRef.current = true;
@@ -579,7 +568,6 @@ export function useVoiceCapture({
     speechSupported,
     startAudioRecording,
     startSpeechRecognition,
-    stopMediaStream,
     stopSpeechRecognition,
     stopTalk,
   ]);
@@ -608,7 +596,6 @@ export function useVoiceCapture({
       setInterimTranscript('');
       setMicStatusNote('');
       stopSpeechRecognition();
-      stopMediaStream();
     } else {
       if (isHumming) {
         setIsHumming(false);
@@ -630,7 +617,6 @@ export function useVoiceCapture({
     speechSupported,
     startSpeechRecognition,
     stopAudioRecording,
-    stopMediaStream,
     stopSpeechRecognition,
     stopTalk,
   ]);
@@ -647,7 +633,6 @@ export function useVoiceCapture({
       continuousRef.current = false;
       setIsContinuous(false);
       stopSpeechRecognition();
-      stopMediaStream();
     }
     if (pttRef.current) {
       stopTalk();
@@ -661,7 +646,6 @@ export function useVoiceCapture({
     isHumming,
     startAudioRecording,
     stopAudioRecording,
-    stopMediaStream,
     stopSpeechRecognition,
     stopTalk,
   ]);

@@ -63,6 +63,7 @@ export function VoiceCommandBar({
   };
 
   const micActive = isPttActive || isContinuous || isHumming;
+  const showMicMeter = isHumming || (isPttActive && directAudioMode);
   const micPct = Math.round(micLevel * 100);
 
   return (
@@ -147,7 +148,7 @@ export function VoiceCommandBar({
             <span>{isHumming ? 'Stop & Transcribe Hum' : 'Hum Melody'}</span>
           </button>
 
-          {micActive && (
+          {showMicMeter && (
             <div
               className="mic-meter-pill"
               title={activeDeviceLabel ? `Active mic: ${activeDeviceLabel}` : 'Live microphone input level'}
