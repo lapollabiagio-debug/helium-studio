@@ -366,19 +366,68 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
           });
         }
 
-        const response = await ai.models.generateContent({
-          model,
-          contents: [{ role: 'user', parts }],
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.MINIMAL,
-            },
-            responseMimeType: 'application/json',
-            responseJsonSchema: ACTION_RESPONSE_JSON_SCHEMA,
-            temperature: 0.25,
-          },
-        });
+        const isTransientOverload = (e: unknown): boolean => {
+          const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+          return (
+            msg.includes('503') ||
+            msg.includes('unavailable') ||
+            msg.includes('high demand') ||
+            msg.includes('overloaded') ||
+            msg.includes('temporarily')
+          );
+        };
+
+        const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+        const fallbackChain = Array.from(
+          new Set([model, 'gemini-4-hydrogen', 'gemini-3.8-flash']),
+        );
+
+        let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+        let usedModel = model;
+        let lastErr: unknown = null;
+
+        for (let idx = 0; idx < fallbackChain.length; idx += 1) {
+          const candidateModel = fallbackChain[idx];
+          const thinkingLevel =
+            candidateModel === 'gemini-helium' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+          const maxAttempts = idx === 0 ? 2 : 1;
+
+          for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+            try {
+              response = await ai.models.generateContent({
+                model: candidateModel,
+                contents: [{ role: 'user', parts }],
+                config: {
+                  systemInstruction: SYSTEM_INSTRUCTION,
+                  thinkingConfig: { thinkingLevel },
+                  responseMimeType: 'application/json',
+                  responseJsonSchema: ACTION_RESPONSE_JSON_SCHEMA,
+                  temperature: 0.25,
+                },
+              });
+              usedModel =
+                idx === 0
+                  ? candidateModel
+                  : `${candidateModel} (fallback after ${model} 503)`;
+              break;
+            } catch (e) {
+              lastErr = e;
+              if (!isTransientOverload(e)) {
+                throw e;
+              }
+              if (attempt < maxAttempts) {
+                await sleep(650);
+              }
+            }
+          }
+
+          if (response) break;
+        }
+
+        if (!response) {
+          throw lastErr ?? new Error('503 UNAVAILABLE: All Gemini models are currently experiencing high demand.');
+        }
 
         const rawText = (response.text || '').trim();
         let parsed: { summary?: string; transcript?: string; actions?: unknown };
@@ -387,7 +436,7 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
         } catch {
           sendJson(res, 502, {
             error: 'INVALID_MODEL_JSON',
-            message: 'Gemini Helium returned non-JSON output. Check model configuration and retry.',
+            message: 'Gemini returned non-JSON output. Check model configuration and retry.',
             rawText,
           });
           return;
@@ -400,7 +449,7 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
           summary: parsed.summary || `Executed ${actions.length} studio action(s).`,
           transcript: parsed.transcript || transcript || undefined,
           actions,
-          model,
+          model: usedModel,
           latencyMs,
           rawText,
           source: 'gemini-helium',
@@ -410,9 +459,14 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
         const lower = errMsg.toLowerCase();
         let status = 502;
         let errorCode = 'GEMINI_API_ERROR';
-        let friendlyMessage = `Gemini Helium request failed: ${errMsg}`;
+        let friendlyMessage = `Gemini request failed: ${errMsg}`;
 
-        if (lower.includes('api key') || lower.includes('401') || lower.includes('403') || lower.includes('permission')) {
+        if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
+          status = 503;
+          errorCode = 'MODEL_OVERLOADED';
+          friendlyMessage =
+            'Gemini Helium and fallback models are briefly overloaded (HTTP 503). Retry in a few seconds.';
+        } else if (lower.includes('api key') || lower.includes('401') || lower.includes('403') || lower.includes('permission')) {
           status = 401;
           errorCode = 'INVALID_API_KEY';
           friendlyMessage =

@@ -327,17 +327,57 @@ const server = http.createServer(async (req, res) => {
         parts.push({ text: `Musician Command: "${transcript}"` });
       }
 
-      const response = await ai.models.generateContent({
-        model,
-        contents: [{ role: 'user', parts }],
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseJsonSchema: ACTION_RESPONSE_JSON_SCHEMA,
-          temperature: 0.25,
-        },
-      });
+      const isTransientOverload = (e) => {
+        const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+        return (
+          msg.includes('503') ||
+          msg.includes('unavailable') ||
+          msg.includes('high demand') ||
+          msg.includes('overloaded') ||
+          msg.includes('temporarily')
+        );
+      };
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const fallbackChain = Array.from(new Set([model, 'gemini-4-hydrogen', 'gemini-3.8-flash']));
+
+      let response = null;
+      let usedModel = model;
+      let lastErr = null;
+
+      for (let idx = 0; idx < fallbackChain.length; idx += 1) {
+        const candidateModel = fallbackChain[idx];
+        const thinkingLevel =
+          candidateModel === 'gemini-helium' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+        const maxAttempts = idx === 0 ? 2 : 1;
+
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          try {
+            response = await ai.models.generateContent({
+              model: candidateModel,
+              contents: [{ role: 'user', parts }],
+              config: {
+                systemInstruction: SYSTEM_INSTRUCTION,
+                thinkingConfig: { thinkingLevel },
+                responseMimeType: 'application/json',
+                responseJsonSchema: ACTION_RESPONSE_JSON_SCHEMA,
+                temperature: 0.25,
+              },
+            });
+            usedModel =
+              idx === 0 ? candidateModel : `${candidateModel} (fallback after ${model} 503)`;
+            break;
+          } catch (e) {
+            lastErr = e;
+            if (!isTransientOverload(e)) throw e;
+            if (attempt < maxAttempts) await sleep(650);
+          }
+        }
+        if (response) break;
+      }
+
+      if (!response) {
+        throw lastErr ?? new Error('503 UNAVAILABLE: All Gemini models are experiencing high demand.');
+      }
 
       const rawText = (response.text || '').trim();
       const parsed = JSON.parse(rawText);
@@ -347,16 +387,19 @@ const server = http.createServer(async (req, res) => {
         summary: parsed.summary || `Executed ${actions.length} studio action(s).`,
         transcript: parsed.transcript || transcript || undefined,
         actions,
-        model,
+        model: usedModel,
         latencyMs: Date.now() - startedAt,
         rawText,
         source: 'gemini-helium',
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      sendJson(res, 502, {
-        error: 'GEMINI_API_ERROR',
-        message: `Gemini Helium request failed: ${msg}`,
+      const is503 = msg.toLowerCase().includes('503') || msg.toLowerCase().includes('unavailable');
+      sendJson(res, is503 ? 503 : 502, {
+        error: is503 ? 'MODEL_OVERLOADED' : 'GEMINI_API_ERROR',
+        message: is503
+          ? 'Gemini Helium and fallback models are temporarily overloaded (503). Retry in a few seconds.'
+          : `Gemini request failed: ${msg}`,
         model,
       });
     }
