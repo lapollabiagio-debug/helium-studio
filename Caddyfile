@@ -1,0 +1,4 @@
+{$STUDIO_DOMAIN} {
+	encode gzip zstd
+	reverse_proxy helium-studio:8080
+}
