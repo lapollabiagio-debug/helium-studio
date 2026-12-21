@@ -77,7 +77,7 @@ function pickRecorderMimeType(): string {
 }
 
 export interface UseVoiceCaptureOptions {
-  /** When true (Live Gemini Helium active), Talk records direct mic audio for Gemini Helium */
+  /** When true (Live Gemini Helium active), both Talk and Continuous Listening use direct mic audio -> Gemini Helium */
   preferDirectAudio: boolean;
   onTranscriptCommand: (transcript: string) => void;
   onAudioClip: (audioBase64: string, mimeType: string, mode: 'command' | 'hum') => void;
@@ -104,18 +104,27 @@ export function useVoiceCapture({
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const continuousRef = useRef(false);
+  const continuousUsingVadRef = useRef(false);
   const pttRef = useRef(false);
   const pttUsingAudioRef = useRef(false);
   const pendingPttTranscriptRef = useRef('');
   const latestInterimRef = useRef('');
 
+  // Direct MediaRecorder refs (used by Talk, Hum Melody, and VAD Continuous Listening)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const activeRecordingModeRef = useRef<'command' | 'hum' | null>(null);
   const peakMicLevelRef = useRef(0);
 
-  // Live microphone level meter nodes (only used during MediaRecorder direct audio capture)
+  // VAD Continuous Listening state refs
+  const vadRecordingRef = useRef(false);
+  const vadRecorderRef = useRef<MediaRecorder | null>(null);
+  const vadChunksRef = useRef<Blob[]>([]);
+  const vadStartAtRef = useRef(0);
+  const vadLastSpeechAtRef = useRef(0);
+
+  // Live microphone level meter nodes
   const meterCtxRef = useRef<AudioContext | null>(null);
   const meterRafRef = useRef<number>(0);
 
@@ -184,6 +193,23 @@ export function useVoiceCapture({
     };
   }, [refreshDevices]);
 
+  const stopVadRecorder = useCallback((discard = false) => {
+    const rec = vadRecorderRef.current;
+    vadRecordingRef.current = false;
+    vadRecorderRef.current = null;
+    if (rec && rec.state !== 'inactive') {
+      if (discard) {
+        rec.onstop = null;
+        vadChunksRef.current = [];
+      }
+      try {
+        rec.stop();
+      } catch {
+        // Ignore
+      }
+    }
+  }, []);
+
   const stopMicMeter = useCallback(() => {
     if (meterRafRef.current) {
       cancelAnimationFrame(meterRafRef.current);
@@ -197,11 +223,61 @@ export function useVoiceCapture({
   }, []);
 
   const stopMediaStream = useCallback(() => {
+    stopVadRecorder(true);
     stopMicMeter();
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     mediaStreamRef.current = null;
     setActiveDeviceLabel('');
-  }, [stopMicMeter]);
+  }, [stopMicMeter, stopVadRecorder]);
+
+  const startVadPhraseClip = useCallback(() => {
+    const stream = mediaStreamRef.current;
+    if (!stream || vadRecordingRef.current) return;
+
+    const mimeType = pickRecorderMimeType();
+    let recorder: MediaRecorder;
+    try {
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    } catch {
+      return;
+    }
+
+    vadChunksRef.current = [];
+    vadRecordingRef.current = true;
+    vadStartAtRef.current = Date.now();
+    vadLastSpeechAtRef.current = Date.now();
+    vadRecorderRef.current = recorder;
+    setMicStatusNote('Hearing your voice... pause to send to Gemini Helium');
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) vadChunksRef.current.push(ev.data);
+    };
+
+    recorder.onstop = async () => {
+      const chunks = vadChunksRef.current;
+      vadChunksRef.current = [];
+      vadRecordingRef.current = false;
+      vadRecorderRef.current = null;
+
+      if (continuousRef.current && continuousUsingVadRef.current) {
+        setMicStatusNote('Continuous listening (Gemini Audio) — speak any command anytime');
+      }
+
+      if (chunks.length === 0) return;
+      const finalMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0];
+      const blob = new Blob(chunks, { type: finalMime });
+      if (blob.size < 1200) return; // Ignore tiny clicks/coughs
+
+      try {
+        const base64 = await blobToBase64(blob);
+        onAudioClipRef.current(base64, finalMime, 'command');
+      } catch {
+        // Ignore encoding failure on transient clip
+      }
+    };
+
+    recorder.start(120);
+  }, []);
 
   const startMicMeter = useCallback(
     (stream: MediaStream) => {
@@ -238,6 +314,26 @@ export function useVoiceCapture({
             peakMicLevelRef.current = scaled;
           }
           setMicLevel(scaled);
+
+          // Hands-free VAD auto-capture when Continuous Listening is using Direct Gemini Audio
+          if (continuousRef.current && continuousUsingVadRef.current) {
+            const now = Date.now();
+            if (!vadRecordingRef.current) {
+              if (scaled > 0.085) {
+                startVadPhraseClip();
+              }
+            } else {
+              if (scaled > 0.055) {
+                vadLastSpeechAtRef.current = now;
+              }
+              const silenceMs = now - vadLastSpeechAtRef.current;
+              const elapsedMs = now - vadStartAtRef.current;
+              if ((silenceMs > 1100 && elapsedMs > 550) || elapsedMs > 9000) {
+                stopVadRecorder(false);
+              }
+            }
+          }
+
           meterRafRef.current = requestAnimationFrame(tick);
         };
         meterRafRef.current = requestAnimationFrame(tick);
@@ -245,13 +341,9 @@ export function useVoiceCapture({
         // Non-fatal
       }
     },
-    [stopMicMeter],
+    [startVadPhraseClip, stopMicMeter, stopVadRecorder],
   );
 
-  /**
-   * Opens getUserMedia WITHOUT WebRTC echoCancellation/noiseSuppression so macOS CoreAudio
-   * never stalls or switches AirPods/Tone.js into broken VoiceProcessingIO mode.
-   */
   const openMicStream = useCallback(async (): Promise<MediaStream | null> => {
     setVoiceError(null);
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -387,16 +479,11 @@ export function useVoiceCapture({
     }
   }, []);
 
-  /**
-   * Runs Chrome Web Speech API cleanly WITHOUT holding a competing getUserMedia stream open
-   * (on macOS Chrome, concurrent getUserMedia + webkitSpeechRecognition starves speech recognition!).
-   */
   const startSpeechRecognition = useCallback(
     async (continuousMode: boolean) => {
       const Ctor = getSpeechRecognitionCtor();
       if (!Ctor) return false;
 
-      // Release any open MediaStream so SpeechRecognition has exclusive macOS CoreAudio access!
       stopMediaStream();
       stopSpeechRecognition();
       setVoiceError(null);
@@ -462,7 +549,7 @@ export function useVoiceCapture({
         }
         if (event.error === 'network') {
           setVoiceError(
-            'Chrome Speech API returned a network error. Switch header to LIVE HELIUM (with GEMINI_API_KEY in .env) so Start Talking uses direct mic audio instead.',
+            'Chrome Speech API returned a network error. Switch header to LIVE HELIUM (with GEMINI_API_KEY in .env) for direct Gemini mic audio.',
           );
         } else {
           setVoiceError(`Chrome Speech API error: ${event.error}`);
@@ -474,7 +561,7 @@ export function useVoiceCapture({
       };
 
       recognition.onend = () => {
-        if (continuousRef.current) {
+        if (continuousRef.current && !continuousUsingVadRef.current) {
           try {
             recognition.start();
           } catch {
@@ -495,7 +582,7 @@ export function useVoiceCapture({
             onTranscriptRef.current(finalCmd);
           } else {
             setVoiceError(
-              'Chrome Speech API heard no words. Check macOS Sound -> Input (make sure MacBook Mic is selected, not iPhone), or switch to LIVE HELIUM mode for direct Gemini audio.',
+              'Chrome Speech API heard no words. Switch header to LIVE HELIUM (with GEMINI_API_KEY in .env) so Talk & Continuous Listening use direct Gemini Helium audio like Hum Melody!',
             );
           }
         }
@@ -513,7 +600,19 @@ export function useVoiceCapture({
     [stopMediaStream, stopSpeechRecognition],
   );
 
-  // Stop active Talk session
+  const stopContinuous = useCallback(() => {
+    continuousRef.current = false;
+    setIsContinuous(false);
+    setInterimTranscript('');
+    setMicStatusNote('');
+    if (continuousUsingVadRef.current) {
+      continuousUsingVadRef.current = false;
+      stopMediaStream();
+    } else {
+      stopSpeechRecognition();
+    }
+  }, [stopMediaStream, stopSpeechRecognition]);
+
   const stopTalk = useCallback(() => {
     if (!pttRef.current) return;
     pttRef.current = false;
@@ -533,7 +632,6 @@ export function useVoiceCapture({
     }
   }, [stopAudioRecording]);
 
-  // Start Talk session (or toggle off if already active)
   const toggleTalk = useCallback(async () => {
     if (isHumming) return;
 
@@ -543,9 +641,7 @@ export function useVoiceCapture({
     }
 
     if (continuousRef.current) {
-      continuousRef.current = false;
-      setIsContinuous(false);
-      stopSpeechRecognition();
+      stopContinuous();
     }
 
     pttRef.current = true;
@@ -568,11 +664,10 @@ export function useVoiceCapture({
     speechSupported,
     startAudioRecording,
     startSpeechRecognition,
-    stopSpeechRecognition,
+    stopContinuous,
     stopTalk,
   ]);
 
-  // Spacebar Push-to-Talk helpers
   const startSpacePtt = useCallback(async () => {
     if (pttRef.current || isHumming) return;
     await toggleTalk();
@@ -583,29 +678,38 @@ export function useVoiceCapture({
     stopTalk();
   }, [stopTalk]);
 
-  // Continuous Listening toggle
+  // Continuous Listening: uses Direct Gemini Audio + VAD when Live Helium is active (same reliable pipeline as Hum Melody!), or Chrome Speech in Demo mode
   const toggleContinuous = useCallback(async () => {
-    if (!speechSupported) {
-      setVoiceError('Continuous Listening requires Chrome or Edge. Use Start Talking instead.');
+    if (continuousRef.current) {
+      stopContinuous();
       return;
     }
 
-    if (continuousRef.current) {
-      continuousRef.current = false;
-      setIsContinuous(false);
-      setInterimTranscript('');
-      setMicStatusNote('');
-      stopSpeechRecognition();
+    if (isHumming) {
+      setIsHumming(false);
+      stopAudioRecording();
+    }
+    if (pttRef.current) {
+      stopTalk();
+    }
+
+    const useVadDirectAudio = preferDirectAudioRef.current || !speechSupported;
+    continuousRef.current = true;
+    continuousUsingVadRef.current = useVadDirectAudio;
+    setIsContinuous(true);
+
+    if (useVadDirectAudio) {
+      setMicStatusNote('Opening mic for hands-free Gemini Audio...');
+      const stream = await openMicStream();
+      if (!stream) {
+        continuousRef.current = false;
+        continuousUsingVadRef.current = false;
+        setIsContinuous(false);
+        setMicStatusNote('');
+        return;
+      }
+      setMicStatusNote('Continuous listening (Gemini Audio) — speak any command anytime');
     } else {
-      if (isHumming) {
-        setIsHumming(false);
-        stopAudioRecording();
-      }
-      if (pttRef.current) {
-        stopTalk();
-      }
-      continuousRef.current = true;
-      setIsContinuous(true);
       const started = await startSpeechRecognition(true);
       if (!started) {
         continuousRef.current = false;
@@ -614,10 +718,11 @@ export function useVoiceCapture({
     }
   }, [
     isHumming,
+    openMicStream,
     speechSupported,
     startSpeechRecognition,
     stopAudioRecording,
-    stopSpeechRecognition,
+    stopContinuous,
     stopTalk,
   ]);
 
@@ -630,9 +735,7 @@ export function useVoiceCapture({
     }
 
     if (continuousRef.current) {
-      continuousRef.current = false;
-      setIsContinuous(false);
-      stopSpeechRecognition();
+      stopContinuous();
     }
     if (pttRef.current) {
       stopTalk();
@@ -642,17 +745,12 @@ export function useVoiceCapture({
     if (started) {
       setIsHumming(true);
     }
-  }, [
-    isHumming,
-    startAudioRecording,
-    stopAudioRecording,
-    stopSpeechRecognition,
-    stopTalk,
-  ]);
+  }, [isHumming, startAudioRecording, stopAudioRecording, stopContinuous, stopTalk]);
 
   useEffect(() => {
     return () => {
       continuousRef.current = false;
+      continuousUsingVadRef.current = false;
       stopSpeechRecognition();
       stopAudioRecording();
       stopMediaStream();

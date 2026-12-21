@@ -63,7 +63,7 @@ export function VoiceCommandBar({
   };
 
   const micActive = isPttActive || isContinuous || isHumming;
-  const showMicMeter = isHumming || (isPttActive && directAudioMode);
+  const showMicMeter = isHumming || ((isPttActive || isContinuous) && directAudioMode);
   const micPct = Math.round(micLevel * 100);
 
   return (
