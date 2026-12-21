@@ -337,8 +337,14 @@ const server = http.createServer(async (req, res) => {
           msg.includes('temporarily')
         );
       };
+      const isRateLimited = (e) => {
+        const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+        return msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota') || msg.includes('rate');
+      };
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-      const fallbackChain = Array.from(new Set([model, 'gemini-4-hydrogen', 'gemini-3.8-flash']));
+      const fallbackChain = Array.from(
+        new Set([model, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']),
+      );
 
       let response = null;
       let usedModel = model;
@@ -346,6 +352,7 @@ const server = http.createServer(async (req, res) => {
 
       for (let idx = 0; idx < fallbackChain.length; idx += 1) {
         const candidateModel = fallbackChain[idx];
+        const isLite = candidateModel.includes('lite');
         const thinkingLevel =
           candidateModel === 'gemini-helium' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
         const maxAttempts = idx === 0 ? 2 : 1;
@@ -357,19 +364,21 @@ const server = http.createServer(async (req, res) => {
               contents: [{ role: 'user', parts }],
               config: {
                 systemInstruction: SYSTEM_INSTRUCTION,
-                thinkingConfig: { thinkingLevel },
+                ...(isLite ? {} : { thinkingConfig: { thinkingLevel } }),
                 responseMimeType: 'application/json',
                 responseJsonSchema: ACTION_RESPONSE_JSON_SCHEMA,
                 temperature: 0.25,
               },
             });
             usedModel =
-              idx === 0 ? candidateModel : `${candidateModel} (fallback after ${model} 503)`;
+              idx === 0 ? candidateModel : `${candidateModel} (auto-fallback from ${model})`;
             break;
           } catch (e) {
             lastErr = e;
+            const notFound = (e instanceof Error ? e.message : String(e)).toLowerCase().includes('404');
+            if (isRateLimited(e) || notFound) break;
             if (!isTransientOverload(e)) throw e;
-            if (attempt < maxAttempts) await sleep(650);
+            if (attempt < maxAttempts) await sleep(600);
           }
         }
         if (response) break;
@@ -394,12 +403,16 @@ const server = http.createServer(async (req, res) => {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const is503 = msg.toLowerCase().includes('503') || msg.toLowerCase().includes('unavailable');
-      sendJson(res, is503 ? 503 : 502, {
-        error: is503 ? 'MODEL_OVERLOADED' : 'GEMINI_API_ERROR',
-        message: is503
-          ? 'Gemini Helium and fallback models are temporarily overloaded (503). Retry in a few seconds.'
-          : `Gemini request failed: ${msg}`,
+      const lower = msg.toLowerCase();
+      const is429 = lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate');
+      const is503 = lower.includes('503') || lower.includes('unavailable');
+      sendJson(res, is429 ? 429 : is503 ? 503 : 502, {
+        error: is429 ? 'RATE_LIMITED' : is503 ? 'MODEL_OVERLOADED' : 'GEMINI_API_ERROR',
+        message: is429
+          ? 'Gemini API rate limit reached across primary & fallback models. Wait ~20–30 seconds and try again.'
+          : is503
+            ? 'Gemini Helium and fallback models are temporarily overloaded (503). Retry in a few seconds.'
+            : `Gemini request failed: ${msg}`,
         model,
       });
     }

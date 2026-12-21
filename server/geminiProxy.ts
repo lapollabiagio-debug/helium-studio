@@ -377,10 +377,21 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
           );
         };
 
+        const isRateLimited = (e: unknown): boolean => {
+          const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+          return msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota') || msg.includes('rate');
+        };
+
         const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
         const fallbackChain = Array.from(
-          new Set([model, 'gemini-4-hydrogen', 'gemini-3.8-flash']),
+          new Set([
+            model,
+            'gemini-4-hydrogen',
+            'gemini-3.8-flash',
+            'gemini-3.5-flash-lite',
+            'gemini-3.1-flash-lite',
+          ]),
         );
 
         let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
@@ -389,6 +400,7 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
 
         for (let idx = 0; idx < fallbackChain.length; idx += 1) {
           const candidateModel = fallbackChain[idx];
+          const isLite = candidateModel.includes('lite');
           const thinkingLevel =
             candidateModel === 'gemini-helium' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
           const maxAttempts = idx === 0 ? 2 : 1;
@@ -400,24 +412,30 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
                 contents: [{ role: 'user', parts }],
                 config: {
                   systemInstruction: SYSTEM_INSTRUCTION,
-                  thinkingConfig: { thinkingLevel },
+                  ...(isLite ? {} : { thinkingConfig: { thinkingLevel } }),
                   responseMimeType: 'application/json',
                   responseJsonSchema: ACTION_RESPONSE_JSON_SCHEMA,
                   temperature: 0.25,
                 },
               });
               usedModel =
-                idx === 0
-                  ? candidateModel
-                  : `${candidateModel} (fallback after ${model} 503)`;
+                idx === 0 ? candidateModel : `${candidateModel} (auto-fallback from ${model})`;
               break;
             } catch (e) {
               lastErr = e;
-              if (!isTransientOverload(e)) {
+              const overload = isTransientOverload(e);
+              const limited = isRateLimited(e);
+              const notFound = (e instanceof Error ? e.message : String(e)).toLowerCase().includes('404');
+
+              if (limited || notFound) {
+                // Immediately move to next fallback model (different quota pool)
+                break;
+              }
+              if (!overload) {
                 throw e;
               }
               if (attempt < maxAttempts) {
-                await sleep(650);
+                await sleep(600);
               }
             }
           }
@@ -426,7 +444,7 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
         }
 
         if (!response) {
-          throw lastErr ?? new Error('503 UNAVAILABLE: All Gemini models are currently experiencing high demand.');
+          throw lastErr ?? new Error('503 UNAVAILABLE: All Gemini models are currently busy.');
         }
 
         const rawText = (response.text || '').trim();
@@ -461,7 +479,13 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
         let errorCode = 'GEMINI_API_ERROR';
         let friendlyMessage = `Gemini request failed: ${errMsg}`;
 
-        if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
+        if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate')) {
+          status = 429;
+          errorCode = 'RATE_LIMITED';
+          const retryMatch = errMsg.match(/retry in\s+([\d.]+s)/i);
+          const hint = retryMatch ? ` Retry in ~${retryMatch[1]}.` : ' Wait ~20–30 seconds and try again.';
+          friendlyMessage = `Gemini API rate limit reached across primary & fallback models.${hint} Tip: use "Start Talking" instead of Continuous Listening when music is playing on speakers, or check your quota in Google AI Studio.`;
+        } else if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
           status = 503;
           errorCode = 'MODEL_OVERLOADED';
           friendlyMessage =
@@ -471,10 +495,6 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
           errorCode = 'INVALID_API_KEY';
           friendlyMessage =
             'Your GEMINI_API_KEY was rejected by the Gemini API. Verify the key in .env and ensure it has access to gemini-helium.';
-        } else if (lower.includes('429') || lower.includes('quota') || lower.includes('rate')) {
-          status = 429;
-          errorCode = 'RATE_LIMITED';
-          friendlyMessage = 'Gemini API rate limit or quota reached. Wait a moment and try again.';
         } else if (lower.includes('404') || lower.includes('not found')) {
           status = 404;
           errorCode = 'MODEL_NOT_FOUND';

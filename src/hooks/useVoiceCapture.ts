@@ -123,6 +123,8 @@ export function useVoiceCapture({
   const vadChunksRef = useRef<Blob[]>([]);
   const vadStartAtRef = useRef(0);
   const vadLastSpeechAtRef = useRef(0);
+  const vadCooldownUntilRef = useRef(0);
+  const vadSpeechFramesRef = useRef(0);
 
   // Live microphone level meter nodes
   const meterCtxRef = useRef<AudioContext | null>(null);
@@ -266,7 +268,8 @@ export function useVoiceCapture({
       if (chunks.length === 0) return;
       const finalMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0];
       const blob = new Blob(chunks, { type: finalMime });
-      if (blob.size < 1200) return; // Ignore tiny clicks/coughs
+      if (blob.size < 1800) return; // Ignore tiny clicks/transients
+      vadCooldownUntilRef.current = Date.now() + 4000;
 
       try {
         const base64 = await blobToBase64(blob);
@@ -319,16 +322,22 @@ export function useVoiceCapture({
           if (continuousRef.current && continuousUsingVadRef.current) {
             const now = Date.now();
             if (!vadRecordingRef.current) {
-              if (scaled > 0.085) {
-                startVadPhraseClip();
+              if (now >= vadCooldownUntilRef.current && scaled > 0.16) {
+                vadSpeechFramesRef.current += 1;
+                if (vadSpeechFramesRef.current >= 10) {
+                  vadSpeechFramesRef.current = 0;
+                  startVadPhraseClip();
+                }
+              } else {
+                vadSpeechFramesRef.current = 0;
               }
             } else {
-              if (scaled > 0.055) {
+              if (scaled > 0.09) {
                 vadLastSpeechAtRef.current = now;
               }
               const silenceMs = now - vadLastSpeechAtRef.current;
               const elapsedMs = now - vadStartAtRef.current;
-              if ((silenceMs > 1100 && elapsedMs > 550) || elapsedMs > 9000) {
+              if ((silenceMs > 1200 && elapsedMs > 700) || elapsedMs > 8500) {
                 stopVadRecorder(false);
               }
             }
