@@ -13,11 +13,11 @@ interface VoiceCommandBarProps {
   voiceError: string | null;
   micLevel: number;
   micStatusNote: string;
+  activeDeviceLabel: string;
   inputDevices: AudioInputDevice[];
   selectedDeviceId: string;
   onSelectDevice: (deviceId: string) => void;
-  onStartPtt: () => void;
-  onReleasePtt: () => void;
+  onToggleTalk: () => void;
   onToggleContinuous: () => void;
   onToggleHum: () => void;
   onSubmitText: (text: string) => void;
@@ -43,11 +43,11 @@ export function VoiceCommandBar({
   voiceError,
   micLevel,
   micStatusNote,
+  activeDeviceLabel,
   inputDevices,
   selectedDeviceId,
   onSelectDevice,
-  onStartPtt,
-  onReleasePtt,
+  onToggleTalk,
   onToggleContinuous,
   onToggleHum,
   onSubmitText,
@@ -62,7 +62,8 @@ export function VoiceCommandBar({
     setText('');
   };
 
-  const micActive = isPttActive || isHumming;
+  const micActive = isPttActive || isContinuous || isHumming;
+  const micPct = Math.round(micLevel * 100);
 
   return (
     <section className="rack-panel" aria-label="Gemini Helium Voice and Command Console">
@@ -78,7 +79,7 @@ export function VoiceCommandBar({
               id="select-mic-device"
               aria-label="Microphone Input Device"
               className="studio-select"
-              style={{ width: 190, height: 24, fontSize: 10.5 }}
+              style={{ width: 200, height: 24, fontSize: 10.5 }}
               value={selectedDeviceId}
               onChange={(e) => onSelectDevice(e.target.value)}
             >
@@ -98,7 +99,7 @@ export function VoiceCommandBar({
               whiteSpace: 'nowrap',
             }}
           >
-            {directAudioMode ? 'DIRECT HELIUM AUDIO' : 'BROWSER SPEECH'}
+            {directAudioMode ? 'DIRECT HELIUM AUDIO' : 'CHROME SPEECH'}
           </span>
         </div>
       </div>
@@ -109,17 +110,12 @@ export function VoiceCommandBar({
             id="btn-push-to-talk"
             type="button"
             className={`btn-ptt ${isPttActive ? 'is-recording' : ''}`}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              onStartPtt();
-            }}
-            onPointerUp={() => onReleasePtt()}
-            onPointerCancel={() => onReleasePtt()}
+            onClick={onToggleTalk}
             disabled={isHumming}
-            title="Click to start/stop, or press and hold (or hold SPACEBAR)"
+            title="Click to start talking, then click again to send (or hold SPACEBAR)"
           >
             <Mic size={16} />
-            <span>{isPttActive ? 'Recording... Click or Release' : 'Talk / Hold to Talk'}</span>
+            <span>{isPttActive ? 'Stop & Send' : 'Start Talking'}</span>
             <span className="kbd-hint">SPACE</span>
           </button>
 
@@ -132,7 +128,7 @@ export function VoiceCommandBar({
             title={
               speechSupported
                 ? 'Toggle hands-free continuous voice listening (Chrome / Edge)'
-                : 'Continuous SpeechRecognition requires Chrome/Edge — use Talk / Hold to Talk'
+                : 'Continuous SpeechRecognition requires Chrome/Edge — use Start Talking'
             }
           >
             {isContinuous ? <Radio size={15} /> : <MicOff size={15} />}
@@ -154,14 +150,14 @@ export function VoiceCommandBar({
           {micActive && (
             <div
               className="mic-meter-pill"
-              title="Live microphone input level"
+              title={activeDeviceLabel ? `Active mic: ${activeDeviceLabel}` : 'Live microphone input level'}
               aria-label="Live microphone input level"
             >
-              <span className="mic-meter-label">MIC IN</span>
+              <span className="mic-meter-label">MIC {micPct}%</span>
               <div className="mic-meter-bar">
                 <div
                   className="mic-meter-fill"
-                  style={{ width: `${Math.max(4, Math.round(micLevel * 100))}%` }}
+                  style={{ width: `${Math.max(4, micPct)}%` }}
                 />
               </div>
             </div>
@@ -169,7 +165,7 @@ export function VoiceCommandBar({
 
           <div
             className={`voice-status-text ${
-              voiceError ? 'is-error' : isPttActive || isContinuous || isHumming ? 'is-live' : ''
+              voiceError ? 'is-error' : micActive ? 'is-live' : ''
             }`}
             role="status"
           >
@@ -178,10 +174,12 @@ export function VoiceCommandBar({
               : interimTranscript
                 ? `"${interimTranscript}"`
                 : micStatusNote
-                  ? micStatusNote
+                  ? activeDeviceLabel
+                    ? `${micStatusNote} (${activeDeviceLabel})`
+                    : micStatusNote
                   : isBusy
                     ? 'Compiling actions with Gemini Helium...'
-                    : 'Click Talk (or hold SPACE) to speak a command'}
+                    : 'Click Start Talking (or hold SPACE) to speak a command'}
           </div>
         </div>
 

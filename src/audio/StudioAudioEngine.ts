@@ -505,15 +505,28 @@ export class StudioAudioEngine {
     return { quantized: true, targetBar };
   }
 
+  private voiceDucking = false;
+
   /**
    * Direct real-time mixer & synth parameter updates (no bar delay needed for faders/mute/solo/cutoff)
    */
   public setMasterVolume(volumeDb: number): void {
     this.state.masterVolumeDb = Math.max(-48, Math.min(6, volumeDb));
-    if (this.masterGain) {
-      this.masterGain.gain.rampTo(Tone.dbToGain(this.state.masterVolumeDb), 0.05);
-    }
+    this.applyMasterGain();
     this.emitState();
+  }
+
+  public setVoiceDucking(ducked: boolean): void {
+    this.voiceDucking = ducked;
+    this.applyMasterGain();
+  }
+
+  private applyMasterGain(): void {
+    if (!this.masterGain) return;
+    const effectiveDb = this.voiceDucking
+      ? Math.max(-48, this.state.masterVolumeDb - 12)
+      : this.state.masterVolumeDb;
+    this.masterGain.gain.rampTo(Tone.dbToGain(effectiveDb), 0.08);
   }
 
   public setTrackMute(track: TrackId, muted: boolean): void {

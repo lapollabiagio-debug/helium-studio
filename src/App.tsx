@@ -269,6 +269,9 @@ export function App() {
     onAudioClip: (base64, mime, mode) => {
       void executeAudioClip(base64, mime, mode);
     },
+    onMicActiveChange: (active) => {
+      studioAudioEngine.setVoiceDucking(active);
+    },
   });
 
   // Spacebar Push-to-Talk shortcut when user isn't typing in a text field
@@ -278,7 +281,7 @@ export function App() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       e.preventDefault();
-      void voice.startPushToTalk();
+      void voice.startSpacePtt();
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -286,7 +289,7 @@ export function App() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       e.preventDefault();
-      voice.releasePushToTalk(true);
+      voice.stopSpacePtt();
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -437,12 +440,12 @@ export function App() {
             voiceError={voice.voiceError}
             micLevel={voice.micLevel}
             micStatusNote={voice.micStatusNote}
+            activeDeviceLabel={voice.activeDeviceLabel}
             inputDevices={voice.inputDevices}
             selectedDeviceId={voice.selectedDeviceId}
             onSelectDevice={voice.setSelectedDeviceId}
-            onStartPtt={() => void voice.startPushToTalk()}
-            onReleasePtt={() => voice.releasePushToTalk(false)}
-            onToggleContinuous={voice.toggleContinuous}
+            onToggleTalk={() => void voice.toggleTalk()}
+            onToggleContinuous={() => void voice.toggleContinuous()}
             onToggleHum={() => void voice.toggleHumCapture()}
             onSubmitText={(txt) => void executeTextOrVoiceCommand(txt, 'text')}
           />
