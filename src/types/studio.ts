@@ -38,6 +38,24 @@ export type HarmonyRhythm =
   | 'offbeat_stab'
   | 'arpeggio';
 
+export type CustomInstrument =
+  | 'arpeggiator'
+  | 'strings_pad'
+  | 'funk_guitar'
+  | 'brass_stabs'
+  | 'percussion'
+  | 'counter_melody';
+
+export type CustomTrackPattern =
+  | 'arp_up'
+  | 'arp_down'
+  | 'arp_bounce'
+  | 'sustain_swell'
+  | 'funk_16th'
+  | 'offbeat_stabs'
+  | 'poly_perc'
+  | 'melodic_counter';
+
 export interface MelodyNote {
   note: string;
   /** 0-indexed beat position within a 4-bar (16-beat) or 1-bar (4-beat) loop */
@@ -52,6 +70,18 @@ export interface TrackMixerState {
   solo: boolean;
   /** Volume in decibels (-36 to +6) */
   volumeDb: number;
+}
+
+export interface CustomTrack {
+  id: string;
+  name: string;
+  instrument: CustomInstrument;
+  pattern: CustomTrackPattern;
+  effects: string[];
+  muted: boolean;
+  solo: boolean;
+  volumeDb: number;
+  notes?: MelodyNote[];
 }
 
 export interface StudioState {
@@ -81,6 +111,7 @@ export interface StudioState {
   };
   masterVolumeDb: number;
   tracks: Record<TrackId, TrackMixerState>;
+  customTracks: CustomTrack[];
 }
 
 // --- Typed Gemini Helium Action Protocol ---
@@ -145,6 +176,37 @@ export interface TranscribeMelodyAction {
   };
 }
 
+export interface AddTrackAction {
+  type: 'tracks.add';
+  params: {
+    name: string;
+    instrument: CustomInstrument | string;
+    pattern?: CustomTrackPattern | string;
+    effects?: string[];
+    volumeDb?: number;
+    notes?: MelodyNote[];
+  };
+}
+
+export interface RemoveTrackAction {
+  type: 'tracks.remove';
+  params: {
+    /** Track ID, display name, instrument name, or "all" */
+    target: string;
+  };
+}
+
+export interface SetMixerAction {
+  type: 'tracks.set_mixer';
+  params: {
+    /** Core track ("drums" | "bass" | "harmony" | "lead") or custom track id/name */
+    track: string;
+    muted?: boolean;
+    solo?: boolean;
+    volumeDb?: number;
+  };
+}
+
 export type StudioAction =
   | SetStyleAction
   | SetBpmAction
@@ -153,7 +215,10 @@ export type StudioAction =
   | GenerateHarmonyAction
   | VoiceEngineAction
   | SetDrumKitAction
-  | TranscribeMelodyAction;
+  | TranscribeMelodyAction
+  | AddTrackAction
+  | RemoveTrackAction
+  | SetMixerAction;
 
 export interface GeminiCommandResponse {
   summary: string;
@@ -246,4 +311,5 @@ export const INITIAL_STUDIO_STATE: StudioState = {
     harmony: { muted: false, solo: false, volumeDb: -4 },
     lead: { muted: false, solo: false, volumeDb: -6 },
   },
+  customTracks: [],
 };

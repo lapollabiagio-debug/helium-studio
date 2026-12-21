@@ -3,6 +3,9 @@ import {
   INITIAL_STUDIO_STATE,
   type BassPreset,
   type BassVibe,
+  type CustomInstrument,
+  type CustomTrack,
+  type CustomTrackPattern,
   type DrumKit,
   type GrooveStyle,
   type HarmonyPreset,
@@ -37,6 +40,17 @@ export interface QueuedActionBatch {
 export interface EngineCallbacks {
   onStateChange?: (state: StudioState) => void;
   onTelemetry?: (telemetry: TransportTelemetry) => void;
+}
+
+interface CustomTrackNode {
+  instrument: CustomInstrument;
+  channel: Tone.Channel;
+  meter: Tone.Meter;
+  poly?: Tone.PolySynth<Tone.Synth>;
+  mono?: Tone.MonoSynth;
+  perc?: Tone.MembraneSynth;
+  shaker?: Tone.NoiseSynth;
+  fx: Tone.ToneAudioNode[];
 }
 
 const VALID_STYLES: GrooveStyle[] = ['afro_house', 'disco', 'melodic_techno', 'live_drums'];
@@ -83,6 +97,36 @@ const VALID_HARMONY_RHYTHMS: HarmonyRhythm[] = [
   'offbeat_stab',
   'arpeggio',
 ];
+const VALID_CUSTOM_INSTRUMENTS: CustomInstrument[] = [
+  'arpeggiator',
+  'strings_pad',
+  'funk_guitar',
+  'brass_stabs',
+  'percussion',
+  'counter_melody',
+];
+const VALID_CUSTOM_PATTERNS: CustomTrackPattern[] = [
+  'arp_up',
+  'arp_down',
+  'arp_bounce',
+  'sustain_swell',
+  'funk_16th',
+  'offbeat_stabs',
+  'poly_perc',
+  'melodic_counter',
+];
+
+const CUSTOM_INSTRUMENT_DEFAULTS: Record<
+  CustomInstrument,
+  { label: string; pattern: CustomTrackPattern; effects: string[]; volumeDb: number }
+> = {
+  arpeggiator: { label: 'Arpeggiator', pattern: 'arp_up', effects: ['delay', 'reverb'], volumeDb: -7 },
+  strings_pad: { label: 'Warm Strings', pattern: 'sustain_swell', effects: ['chorus', 'reverb'], volumeDb: -8 },
+  funk_guitar: { label: 'Funk Guitar', pattern: 'funk_16th', effects: ['chorus', 'phaser'], volumeDb: -6 },
+  brass_stabs: { label: 'Brass Stabs', pattern: 'offbeat_stabs', effects: ['reverb'], volumeDb: -6 },
+  percussion: { label: 'Percussion', pattern: 'poly_perc', effects: ['reverb'], volumeDb: -4 },
+  counter_melody: { label: 'Counter Lead', pattern: 'melodic_counter', effects: ['delay', 'reverb'], volumeDb: -7 },
+};
 
 function cloneState(state: StudioState): StudioState {
   return {
@@ -101,6 +145,11 @@ function cloneState(state: StudioState): StudioState {
       harmony: { ...state.tracks.harmony },
       lead: { ...state.tracks.lead },
     },
+    customTracks: state.customTracks.map((t) => ({
+      ...t,
+      effects: [...t.effects],
+      ...(t.notes ? { notes: t.notes.map((n) => ({ ...n })) } : {}),
+    })),
   };
 }
 
@@ -110,6 +159,7 @@ export class StudioAudioEngine {
   private isPlaying = false;
   private state: StudioState = cloneState(INITIAL_STUDIO_STATE);
   private callbacks: EngineCallbacks = {};
+  private customNodes = new Map<string, CustomTrackNode>();
 
   // Transport clock counters
   private totalSteps = 0;
@@ -212,6 +262,17 @@ export class StudioAudioEngine {
       harmony: toNorm(this.meters.harmony.getValue()),
       lead: toNorm(this.meters.lead.getValue()),
     };
+  }
+
+  public getCustomTrackLevels(): Record<string, number> {
+    const out: Record<string, number> = {};
+    if (!this.isPlaying) return out;
+    this.customNodes.forEach((node, id) => {
+      const val = node.meter.getValue();
+      const db = Array.isArray(val) ? val[0] : val;
+      out[id] = !Number.isFinite(db) || db <= -60 ? 0 : Math.max(0, Math.min(1, (db + 54) / 54));
+    });
+    return out;
   }
 
   public async init(): Promise<void> {
@@ -414,6 +475,11 @@ export class StudioAudioEngine {
     this.applyBassVoice(this.state.bass.preset, this.state.bass.effects);
     this.applyHarmonyVoice(this.state.harmony.preset, this.state.harmony.effects);
     this.applyLeadVoice(this.state.lead.preset, this.state.lead.effects);
+
+    // Mount any custom tracks that were added before Play was pressed
+    for (const track of this.state.customTracks) {
+      this.mountCustomTrackNode(track);
+    }
     this.applyMixerState();
 
     // Wait for reverb impulse responses (with fallback timeout so playback never stalls)
@@ -464,6 +530,7 @@ export class StudioAudioEngine {
     transport.position = 0;
     Tone.getDraw().cancel(0);
     this.harmonySynth?.releaseAll();
+    this.customNodes.forEach((node) => node.poly?.releaseAll());
     this.totalSteps = 0;
     this.bar = 0;
     this.beat = 0;
@@ -562,6 +629,37 @@ export class StudioAudioEngine {
     this.emitState();
   }
 
+  public setCustomTrackMute(id: string, muted: boolean): void {
+    const t = this.state.customTracks.find((c) => c.id === id);
+    if (!t) return;
+    t.muted = muted;
+    this.applyMixerState();
+    this.emitState();
+  }
+
+  public setCustomTrackSolo(id: string, solo: boolean): void {
+    const t = this.state.customTracks.find((c) => c.id === id);
+    if (!t) return;
+    t.solo = solo;
+    this.applyMixerState();
+    this.emitState();
+  }
+
+  public setCustomTrackVolume(id: string, volumeDb: number): void {
+    const t = this.state.customTracks.find((c) => c.id === id);
+    if (!t) return;
+    t.volumeDb = Math.max(-36, Math.min(6, volumeDb));
+    this.applyMixerState();
+    this.emitState();
+  }
+
+  public setCustomTrackPattern(id: string, pattern: CustomTrackPattern): void {
+    const t = this.state.customTracks.find((c) => c.id === id);
+    if (!t) return;
+    t.pattern = pattern;
+    this.emitState();
+  }
+
   public dispose(): void {
     this.stop();
     this.stepLoop?.dispose();
@@ -587,6 +685,7 @@ export class StudioAudioEngine {
     this.leadSynth?.dispose();
     this.leadDelay?.dispose();
     this.leadReverb?.dispose();
+    this.customNodes.forEach((_, id) => this.disposeCustomTrackNode(id));
     if (this.channels) {
       Object.values(this.channels).forEach((ch) => ch.dispose());
     }
@@ -640,6 +739,11 @@ export class StudioAudioEngine {
       this.triggerLead(time, currentBar, currentStep);
     } catch (err) {
       console.warn('[Helium Studio] Lead trigger warning:', err);
+    }
+    try {
+      this.triggerCustomTracks(time, currentBar, currentStep, activeChordSymbol);
+    } catch (err) {
+      console.warn('[Helium Studio] Custom track trigger warning:', err);
     }
 
     // Sync UI telemetry on Tone.Draw so React updates align with audio clock
@@ -768,6 +872,131 @@ export class StudioAudioEngine {
             this.state.tracks.lead.muted = false;
             this.applyMixerState();
           }
+          break;
+        }
+        case 'tracks.add': {
+          const instrument = this.resolveCustomInstrument(String(action.params.instrument || ''));
+          const defaults = CUSTOM_INSTRUMENT_DEFAULTS[instrument];
+          const pattern = action.params.pattern
+            ? this.resolveCustomPattern(String(action.params.pattern), defaults.pattern)
+            : defaults.pattern;
+          const name = String(action.params.name || defaults.label).trim() || defaults.label;
+          const effects =
+            Array.isArray(action.params.effects) && action.params.effects.length > 0
+              ? action.params.effects.map((e) => String(e).toLowerCase())
+              : [...defaults.effects];
+          const volumeDb =
+            typeof action.params.volumeDb === 'number' && Number.isFinite(action.params.volumeDb)
+              ? Math.max(-30, Math.min(6, Math.round(action.params.volumeDb)))
+              : defaults.volumeDb;
+          const notes: MelodyNote[] | undefined = Array.isArray(action.params.notes)
+            ? action.params.notes
+                .filter((n) => n && typeof n.note === 'string' && isValidToneNote(n.note))
+                .map((n) => ({
+                  note: n.note.trim().replace(/^([a-g])/, (c) => c.toUpperCase()),
+                  beat: Math.max(0, Number(n.beat) || 0),
+                  duration: normalizeDuration(n.duration ?? '8n'),
+                  velocity:
+                    typeof n.velocity === 'number' ? Math.max(0.2, Math.min(1, n.velocity)) : 0.72,
+                }))
+            : undefined;
+
+          // Update in place if same track name exists, else append up to 6 custom tracks
+          const existing = this.state.customTracks.find(
+            (t) => t.name.toLowerCase() === name.toLowerCase(),
+          );
+          if (existing) {
+            existing.instrument = instrument;
+            existing.pattern = pattern;
+            existing.effects = effects;
+            existing.volumeDb = volumeDb;
+            existing.muted = false;
+            if (notes && notes.length > 0) existing.notes = notes;
+            if (this.initialized) {
+              this.mountCustomTrackNode(existing);
+            }
+          } else if (this.state.customTracks.length < 6) {
+            const newTrack: CustomTrack = {
+              id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name,
+              instrument,
+              pattern,
+              effects,
+              muted: false,
+              solo: false,
+              volumeDb,
+              ...(notes && notes.length > 0 ? { notes } : {}),
+            };
+            this.state.customTracks.push(newTrack);
+            if (this.initialized) {
+              this.mountCustomTrackNode(newTrack);
+            }
+          }
+          this.applyMixerState();
+          break;
+        }
+        case 'tracks.remove': {
+          const target = String(action.params.target || '').trim().toLowerCase();
+          if (!target) break;
+          if (target === 'all' || target === 'custom') {
+            this.state.customTracks.forEach((t) => this.disposeCustomTrackNode(t.id));
+            this.state.customTracks = [];
+          } else {
+            const matchIdx = this.state.customTracks.findIndex(
+              (t) =>
+                t.id.toLowerCase() === target ||
+                t.name.toLowerCase().includes(target) ||
+                t.instrument.toLowerCase().includes(target) ||
+                target.includes(t.name.toLowerCase()) ||
+                target.includes(t.instrument.toLowerCase().split('_')[0]),
+            );
+            if (matchIdx >= 0) {
+              const [removed] = this.state.customTracks.splice(matchIdx, 1);
+              this.disposeCustomTrackNode(removed.id);
+            }
+          }
+          this.applyMixerState();
+          break;
+        }
+        case 'tracks.set_mixer': {
+          const target = String(action.params.track || '').trim().toLowerCase();
+          const coreId: TrackId | null =
+            target === 'drums' || target.includes('drum')
+              ? 'drums'
+              : target === 'bass' || target.includes('bass')
+                ? 'bass'
+                : target === 'harmony' || target.includes('chord') || target.includes('key')
+                  ? 'harmony'
+                  : target === 'lead' || target.includes('melody')
+                    ? 'lead'
+                    : null;
+
+          if (coreId) {
+            if (typeof action.params.muted === 'boolean') {
+              this.state.tracks[coreId].muted = action.params.muted;
+            }
+            if (typeof action.params.solo === 'boolean') {
+              this.state.tracks[coreId].solo = action.params.solo;
+            }
+            if (typeof action.params.volumeDb === 'number' && Number.isFinite(action.params.volumeDb)) {
+              this.state.tracks[coreId].volumeDb = Math.max(-36, Math.min(6, action.params.volumeDb));
+            }
+          } else {
+            const custom = this.state.customTracks.find(
+              (t) =>
+                t.id.toLowerCase() === target ||
+                t.name.toLowerCase().includes(target) ||
+                t.instrument.toLowerCase().includes(target),
+            );
+            if (custom) {
+              if (typeof action.params.muted === 'boolean') custom.muted = action.params.muted;
+              if (typeof action.params.solo === 'boolean') custom.solo = action.params.solo;
+              if (typeof action.params.volumeDb === 'number' && Number.isFinite(action.params.volumeDb)) {
+                custom.volumeDb = Math.max(-36, Math.min(6, action.params.volumeDb));
+              }
+            }
+          }
+          this.applyMixerState();
           break;
         }
       }
@@ -1143,19 +1372,315 @@ export class StudioAudioEngine {
     this.leadReverb.wet.rampTo(hasDry ? 0.1 : 0.3, 0.08);
   }
 
+  // --- Dynamic Custom Track Synthesis & Triggering ---
+
+  private disposeCustomTrackNode(id: string): void {
+    const node = this.customNodes.get(id);
+    if (!node) return;
+    try {
+      node.poly?.releaseAll();
+      node.poly?.dispose();
+      node.mono?.dispose();
+      node.perc?.dispose();
+      node.shaker?.dispose();
+      node.fx.forEach((f) => f.dispose());
+      node.meter.dispose();
+      node.channel.dispose();
+    } catch {
+      // Ignore already-disposed Tone nodes
+    }
+    this.customNodes.delete(id);
+  }
+
+  private mountCustomTrackNode(track: CustomTrack): void {
+    if (!this.masterGain) return;
+    this.disposeCustomTrackNode(track.id);
+
+    const channel = new Tone.Channel({ volume: track.volumeDb });
+    const meter = new Tone.Meter({ smoothing: 0.78 });
+    channel.connect(this.masterGain);
+    channel.connect(meter);
+
+    const fx: Tone.ToneAudioNode[] = [];
+    const node: CustomTrackNode = {
+      instrument: track.instrument,
+      channel,
+      meter,
+      fx,
+    };
+
+    const fxTags = new Set(track.effects.map((e) => e.toLowerCase()));
+
+    switch (track.instrument) {
+      case 'arpeggiator': {
+        const delay = new Tone.PingPongDelay({ delayTime: '8n.', feedback: 0.34, wet: 0.32 });
+        const reverb = new Tone.Reverb({ decay: 1.8, wet: 0.24 });
+        const mono = new Tone.MonoSynth({
+          oscillator: { type: 'sawtooth' },
+          envelope: { attack: 0.005, decay: 0.14, sustain: 0.12, release: 0.18 },
+          filter: { type: 'lowpass', Q: 3.2, rolloff: -24 },
+          filterEnvelope: {
+            attack: 0.004,
+            decay: 0.14,
+            sustain: 0.15,
+            release: 0.15,
+            baseFrequency: 420,
+            octaves: 3.2,
+          },
+          volume: -6,
+        });
+        mono.chain(delay, reverb, channel);
+        fx.push(delay, reverb);
+        node.mono = mono;
+        break;
+      }
+      case 'strings_pad': {
+        const filter = new Tone.Filter({ type: 'lowpass', frequency: 2400, Q: 0.7 });
+        const chorus = new Tone.Chorus({ frequency: 1.2, delayTime: 4, depth: 0.6, wet: 0.55 }).start();
+        const reverb = new Tone.Reverb({ decay: 3.2, wet: 0.48 });
+        const poly = new Tone.PolySynth(Tone.Synth, {
+          oscillator: { type: 'fatsawtooth', count: 3, spread: 24 },
+          envelope: { attack: 0.45, decay: 0.6, sustain: 0.82, release: 1.4 },
+          volume: -12,
+        });
+        poly.maxPolyphony = 8;
+        poly.chain(filter, chorus, reverb, channel);
+        fx.push(filter, chorus, reverb);
+        node.poly = poly;
+        break;
+      }
+      case 'funk_guitar': {
+        const filter = new Tone.Filter({ type: 'bandpass', frequency: 1650, Q: 1.1 });
+        const phaser = new Tone.Phaser({
+          frequency: 0.9,
+          octaves: 2.5,
+          stages: 8,
+          Q: 6,
+          baseFrequency: 420,
+          wet: fxTags.has('phaser') ? 0.55 : 0.28,
+        });
+        const chorus = new Tone.Chorus({ frequency: 2.4, delayTime: 2.5, depth: 0.4, wet: 0.32 }).start();
+        const poly = new Tone.PolySynth(Tone.Synth, {
+          oscillator: { type: 'sawtooth' },
+          envelope: { attack: 0.003, decay: 0.09, sustain: 0.02, release: 0.07 },
+          volume: -7,
+        });
+        poly.maxPolyphony = 8;
+        poly.chain(filter, phaser, chorus, channel);
+        fx.push(filter, phaser, chorus);
+        node.poly = poly;
+        break;
+      }
+      case 'brass_stabs': {
+        const filter = new Tone.Filter({ type: 'lowpass', frequency: 2600, Q: 2.2 });
+        const reverb = new Tone.Reverb({ decay: 1.4, wet: 0.24 });
+        const poly = new Tone.PolySynth(Tone.Synth, {
+          oscillator: { type: 'sawtooth' },
+          envelope: { attack: 0.025, decay: 0.22, sustain: 0.45, release: 0.22 },
+          volume: -10,
+        });
+        poly.maxPolyphony = 8;
+        poly.chain(filter, reverb, channel);
+        fx.push(filter, reverb);
+        node.poly = poly;
+        break;
+      }
+      case 'percussion': {
+        const reverb = new Tone.Reverb({ decay: 0.9, wet: 0.22 });
+        const shakerFilter = new Tone.Filter({ type: 'bandpass', frequency: 5800, Q: 2.2 });
+        const perc = new Tone.MembraneSynth({
+          pitchDecay: 0.022,
+          octaves: 3.0,
+          oscillator: { type: 'triangle' },
+          envelope: { attack: 0.002, decay: 0.13, sustain: 0, release: 0.09 },
+          volume: -5,
+        });
+        const shaker = new Tone.NoiseSynth({
+          noise: { type: 'pink' },
+          envelope: { attack: 0.004, decay: 0.04, sustain: 0 },
+          volume: -12,
+        });
+        perc.chain(reverb, channel);
+        shaker.chain(shakerFilter, channel);
+        fx.push(reverb, shakerFilter);
+        node.perc = perc;
+        node.shaker = shaker;
+        break;
+      }
+      case 'counter_melody':
+      default: {
+        const delay = new Tone.PingPongDelay({ delayTime: '8n', feedback: 0.28, wet: 0.26 });
+        const reverb = new Tone.Reverb({ decay: 2.0, wet: 0.28 });
+        const mono = new Tone.MonoSynth({
+          oscillator: { type: 'triangle' },
+          envelope: { attack: 0.015, decay: 0.2, sustain: 0.45, release: 0.35 },
+          filter: { type: 'lowpass', Q: 1.8, rolloff: -12 },
+          filterEnvelope: {
+            attack: 0.015,
+            decay: 0.22,
+            sustain: 0.35,
+            release: 0.3,
+            baseFrequency: 650,
+            octaves: 2.2,
+          },
+          volume: -7,
+        });
+        mono.chain(delay, reverb, channel);
+        fx.push(delay, reverb);
+        node.mono = mono;
+        break;
+      }
+    }
+
+    this.customNodes.set(track.id, node);
+  }
+
+  private triggerCustomTracks(
+    time: number,
+    bar: number,
+    step: number,
+    chordSymbol: string,
+  ): void {
+    if (this.state.customTracks.length === 0) return;
+    const voiced = voiceChord(chordSymbol, 'house_7th');
+    const upperVoiced = voiced.map((n) => {
+      const m = n.match(/^([A-G][#b]?)(\d)$/);
+      return m ? `${m[1]}${Math.min(6, Number(m[2]) + 1)}` : n;
+    });
+
+    for (const track of this.state.customTracks) {
+      const node = this.customNodes.get(track.id);
+      if (!node) continue;
+
+      switch (track.instrument) {
+        case 'arpeggiator': {
+          if (!node.mono) break;
+          const pool = [...voiced, ...upperVoiced.slice(0, 2)];
+          if (step % 2 === 0 || track.pattern === 'arp_bounce') {
+            const idxRaw = track.pattern === 'arp_bounce' ? step : step / 2;
+            const idx =
+              track.pattern === 'arp_down'
+                ? pool.length - 1 - (idxRaw % pool.length)
+                : idxRaw % pool.length;
+            const vel = step % 4 === 0 ? 0.82 : 0.62;
+            node.mono.triggerAttackRelease(pool[idx], '16n', time, vel);
+          }
+          break;
+        }
+        case 'strings_pad': {
+          if (!node.poly) break;
+          if (step === 0) {
+            node.poly.triggerAttackRelease(upperVoiced.slice(0, 4), '1m', time, 0.56);
+          }
+          break;
+        }
+        case 'funk_guitar': {
+          if (!node.poly) break;
+          // Crisp syncopated 16th-note disco/funk guitar chops
+          const chopVel: Record<number, number> = {
+            2: 0.72,
+            3: 0.45,
+            6: 0.82,
+            8: 0.55,
+            10: 0.76,
+            11: 0.48,
+            14: 0.85,
+            15: 0.52,
+          };
+          const vel = chopVel[step];
+          if (vel) {
+            node.poly.triggerAttackRelease(upperVoiced.slice(0, 3), '32n', time, vel);
+          }
+          break;
+        }
+        case 'brass_stabs': {
+          if (!node.poly) break;
+          const stabSteps: Record<number, { dur: string; vel: number }> = {
+            0: { dur: '8n', vel: 0.84 },
+            6: { dur: '16n', vel: 0.76 },
+            14: { dur: '8n', vel: 0.82 },
+          };
+          const ev = stabSteps[step];
+          if (ev) {
+            node.poly.triggerAttackRelease(voiced.slice(0, 4), ev.dur, time, ev.vel);
+          }
+          break;
+        }
+        case 'percussion': {
+          const congaSteps: Record<number, { note: string; vel: number }> = {
+            2: { note: 'C4', vel: 0.78 },
+            5: { note: 'G3', vel: 0.65 },
+            7: { note: 'D4', vel: 0.82 },
+            10: { note: 'C4', vel: 0.72 },
+            13: { note: 'A3', vel: 0.76 },
+            15: { note: 'E4', vel: 0.64 },
+          };
+          const c = congaSteps[step];
+          if (c && node.perc) {
+            node.perc.triggerAttackRelease(c.note, '16n', time, c.vel);
+          }
+          if (step % 2 === 1 && node.shaker) {
+            node.shaker.triggerAttackRelease('32n', time, 0.55);
+          }
+          break;
+        }
+        case 'counter_melody': {
+          if (!node.mono) break;
+          if (track.notes && track.notes.length > 0) {
+            const maxBeat = Math.max(...track.notes.map((n) => n.beat), 0);
+            const loopSteps = maxBeat >= 8 ? 64 : maxBeat >= 4 ? 32 : 16;
+            const pos = (bar * 16 + step) % loopSteps;
+            const hit = track.notes.find((n) => Math.round(n.beat * 4) % loopSteps === pos);
+            if (hit) {
+              node.mono.triggerAttackRelease(
+                hit.note,
+                normalizeDuration(hit.duration),
+                time,
+                hit.velocity ?? 0.74,
+              );
+            }
+          } else {
+            // Musical call-and-response chord-tone counter melody
+            const counterSteps: Record<number, { idx: number; dur: string; vel: number }> = {
+              4: { idx: 2, dur: '8n', vel: 0.72 },
+              6: { idx: 1, dur: '16n', vel: 0.66 },
+              10: { idx: 3, dur: '8n.', vel: 0.78 },
+              14: { idx: 0, dur: '8n', vel: 0.7 },
+            };
+            const ev = counterSteps[step];
+            if (ev) {
+              const note = upperVoiced[ev.idx % upperVoiced.length];
+              node.mono.triggerAttackRelease(note, ev.dur, time, ev.vel);
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+
   private applyMixerState(): void {
-    if (!this.channels) return;
-    const anySolo = (Object.values(this.state.tracks) as Array<{ solo: boolean }>).some(
+    const coreSolo = (Object.values(this.state.tracks) as Array<{ solo: boolean }>).some(
       (t) => t.solo,
     );
+    const customSolo = this.state.customTracks.some((t) => t.solo);
+    const anySolo = coreSolo || customSolo;
 
-    (Object.keys(this.channels) as TrackId[]).forEach((track) => {
-      const cfg = this.state.tracks[track];
-      const ch = this.channels![track];
-      ch.volume.rampTo(cfg.volumeDb, 0.04);
-      const effectiveMute = cfg.muted || (anySolo && !cfg.solo);
-      ch.mute = effectiveMute;
-    });
+    if (this.channels) {
+      (Object.keys(this.channels) as TrackId[]).forEach((track) => {
+        const cfg = this.state.tracks[track];
+        const ch = this.channels![track];
+        ch.volume.rampTo(cfg.volumeDb, 0.04);
+        ch.mute = cfg.muted || (anySolo && !cfg.solo);
+      });
+    }
+
+    for (const track of this.state.customTracks) {
+      const node = this.customNodes.get(track.id);
+      if (!node) continue;
+      node.channel.volume.rampTo(track.volumeDb, 0.04);
+      node.channel.mute = track.muted || (anySolo && !track.solo);
+    }
   }
 
   // --- Safe Resolver Helpers ---
@@ -1268,6 +1793,42 @@ export class StudioAudioEngine {
     if (clean.includes('off') || clean.includes('stab')) return 'offbeat_stab';
     if (clean.includes('arp')) return 'arpeggio';
     return 'afro_chords';
+  }
+
+  private resolveCustomInstrument(raw: string): CustomInstrument {
+    const clean = String(raw || '').toLowerCase().replace(/[\s-]+/g, '_');
+    if ((VALID_CUSTOM_INSTRUMENTS as string[]).includes(clean)) return clean as CustomInstrument;
+    if (clean.includes('arp')) return 'arpeggiator';
+    if (clean.includes('string') || clean.includes('pad') || clean.includes('violin') || clean.includes('synth_pad')) {
+      return 'strings_pad';
+    }
+    if (clean.includes('guitar') || clean.includes('funk') || clean.includes('strum') || clean.includes('nile')) {
+      return 'funk_guitar';
+    }
+    if (clean.includes('brass') || clean.includes('horn') || clean.includes('stab') || clean.includes('trumpet')) {
+      return 'brass_stabs';
+    }
+    if (clean.includes('perc') || clean.includes('conga') || clean.includes('bongo') || clean.includes('shaker')) {
+      return 'percussion';
+    }
+    if (clean.includes('counter') || clean.includes('melody') || clean.includes('lead') || clean.includes('flute')) {
+      return 'counter_melody';
+    }
+    return 'arpeggiator';
+  }
+
+  private resolveCustomPattern(raw: string, fallback: CustomTrackPattern): CustomTrackPattern {
+    const clean = String(raw || '').toLowerCase().replace(/[\s-]+/g, '_');
+    if ((VALID_CUSTOM_PATTERNS as string[]).includes(clean)) return clean as CustomTrackPattern;
+    if (clean.includes('down')) return 'arp_down';
+    if (clean.includes('bounce') || clean.includes('16')) return 'arp_bounce';
+    if (clean.includes('arp')) return 'arp_up';
+    if (clean.includes('swell') || clean.includes('sustain')) return 'sustain_swell';
+    if (clean.includes('funk') || clean.includes('chop')) return 'funk_16th';
+    if (clean.includes('stab') || clean.includes('off')) return 'offbeat_stabs';
+    if (clean.includes('perc') || clean.includes('poly')) return 'poly_perc';
+    if (clean.includes('counter') || clean.includes('melody')) return 'melodic_counter';
+    return fallback;
   }
 
   private emitState(): void {

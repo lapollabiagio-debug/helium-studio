@@ -186,8 +186,106 @@ export function runOfflineDemoParser(
     });
   }
 
+  // Dynamic track add/remove/mute/solo detection
+  const wantsAdd = /\b(add|layer|bring in|create|new)\b/.test(lower);
+  const wantsRemove = /\b(remove|delete|drop|clear|kill)\b/.test(lower);
+
+  if (wantsRemove) {
+    if (lower.includes('all') || lower.includes('custom')) {
+      actions.push({ type: 'tracks.remove', params: { target: 'all' } });
+    } else if (lower.includes('guitar')) {
+      actions.push({ type: 'tracks.remove', params: { target: 'guitar' } });
+    } else if (lower.includes('string')) {
+      actions.push({ type: 'tracks.remove', params: { target: 'strings' } });
+    } else if (lower.includes('arp')) {
+      actions.push({ type: 'tracks.remove', params: { target: 'arpeggiator' } });
+    } else if (lower.includes('brass') || lower.includes('horn')) {
+      actions.push({ type: 'tracks.remove', params: { target: 'brass' } });
+    } else if (lower.includes('perc') || lower.includes('conga') || lower.includes('shaker')) {
+      actions.push({ type: 'tracks.remove', params: { target: 'percussion' } });
+    } else if (lower.includes('counter')) {
+      actions.push({ type: 'tracks.remove', params: { target: 'counter' } });
+    }
+  } else if (wantsAdd) {
+    if (lower.includes('guitar') || lower.includes('funk')) {
+      actions.push({
+        type: 'tracks.add',
+        params: {
+          name: 'Funk Guitar',
+          instrument: 'funk_guitar',
+          pattern: 'funk_16th',
+          effects: ['chorus', 'phaser'],
+        },
+      });
+    } else if (lower.includes('arp')) {
+      actions.push({
+        type: 'tracks.add',
+        params: {
+          name: 'Arpeggiator',
+          instrument: 'arpeggiator',
+          pattern: lower.includes('down') ? 'arp_down' : lower.includes('bounce') ? 'arp_bounce' : 'arp_up',
+          effects: ['delay', 'reverb'],
+        },
+      });
+    } else if (lower.includes('string')) {
+      actions.push({
+        type: 'tracks.add',
+        params: {
+          name: 'Warm Strings',
+          instrument: 'strings_pad',
+          pattern: 'sustain_swell',
+          effects: ['chorus', 'reverb'],
+        },
+      });
+    } else if (lower.includes('brass') || lower.includes('horn') || lower.includes('stab')) {
+      actions.push({
+        type: 'tracks.add',
+        params: {
+          name: 'Brass Stabs',
+          instrument: 'brass_stabs',
+          pattern: 'offbeat_stabs',
+          effects: ['reverb'],
+        },
+      });
+    } else if (lower.includes('perc') || lower.includes('conga') || lower.includes('shaker')) {
+      actions.push({
+        type: 'tracks.add',
+        params: {
+          name: 'Percussion',
+          instrument: 'percussion',
+          pattern: 'poly_perc',
+          effects: ['reverb'],
+        },
+      });
+    } else if (lower.includes('counter')) {
+      actions.push({
+        type: 'tracks.add',
+        params: {
+          name: 'Counter Lead',
+          instrument: 'counter_melody',
+          pattern: 'melodic_counter',
+          effects: ['delay', 'reverb'],
+        },
+      });
+    }
+  }
+
+  // Mute / Unmute / Solo
+  const muteMatch = lower.match(/\b(unmute|mute|solo)\s+(?:the\s+)?([a-z0-9_ ]+)/);
+  if (muteMatch) {
+    const verb = muteMatch[1];
+    const target = muteMatch[2].trim().split(/\s+and\s+/)[0].trim();
+    if (verb === 'mute') {
+      actions.push({ type: 'tracks.set_mixer', params: { track: target, muted: true } });
+    } else if (verb === 'unmute') {
+      actions.push({ type: 'tracks.set_mixer', params: { track: target, muted: false } });
+    } else if (verb === 'solo') {
+      actions.push({ type: 'tracks.set_mixer', params: { track: target, solo: true } });
+    }
+  }
+
   // Melody generation
-  if (lower.includes('melody') || lower.includes('lead') || lower.includes('solo') || lower.includes('hook')) {
+  if (!wantsAdd && !wantsRemove && (lower.includes('melody') || lower.includes('lead') || lower.includes('solo') || lower.includes('hook'))) {
     actions.push({
       type: 'transcribe_melody',
       params: {

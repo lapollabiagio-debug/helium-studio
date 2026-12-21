@@ -37,10 +37,31 @@ Supported action types and exact parameter semantics:
 8. "transcribe_melody"
    - params.notes: array of { note: string (scientific pitch like "E5", "G4", "Bb4"), beat: number (0 to 15.75 in 4-bar 4/4 loop), duration: string ("16n" | "8n" | "8n." | "4n" | "2n"), velocity?: number (0.4 to 1.0) }
 
+9. "tracks.add"
+   - Adds a brand-new live synthesized track channel to the song, harmonized to the active chords!
+   - params.name: short display name, e.g. "Funk Guitar", "Arpeggiator", "Warm Strings", "Brass Stabs", "Percussion", "Counter Lead"
+   - params.instrument: one of "arpeggiator" | "strings_pad" | "funk_guitar" | "brass_stabs" | "percussion" | "counter_melody"
+   - params.pattern: optional one of "arp_up" | "arp_down" | "arp_bounce" | "sustain_swell" | "funk_16th" | "offbeat_stabs" | "poly_perc" | "melodic_counter"
+   - params.effects: optional array of effect tags e.g. ["phaser", "chorus", "delay", "reverb"]
+   - params.volumeDb: optional number (-24 to 0)
+   - params.notes: optional melody notes array for "counter_melody"
+10. "tracks.remove"
+   - Removes a dynamically added custom track (or "all" to remove all custom tracks)
+   - params.target: track id, display name, instrument keyword (e.g. "guitar", "strings", "arp"), or "all"
+11. "tracks.set_mixer"
+   - Mute, unmute, solo, or adjust level of any core or custom track
+   - params.track: core track ("drums" | "bass" | "harmony" | "lead") or custom track name
+   - params.muted: optional boolean
+   - params.solo: optional boolean
+   - params.volumeDb: optional number (-30 to +6)
+
 Rules:
-- Emit ALL actions implied by the user's request in a single turn (for example, "Switch to a disco groove at 120 BPM" emits both compose.set_style and compose.set_bpm).
+- Emit ALL actions implied by the user's request in a single turn (for example, "Switch to a disco groove at 120 BPM and add a funky guitar track" emits compose.set_style, compose.set_bpm, and tracks.add).
 - "Go live drums" -> emit compose.set_style ({ style: "live_drums" }) AND drums.set_kit ({ kit: "acoustic_live" }).
 - "Swap the keys to an organ with a Leslie speaker and phaser" -> emit voice_engine ({ track: "harmony", preset: "organ_leslie", effects: ["leslie", "phaser", "reverb"] }) and optionally compose.generate_harmony ({ voicings: "jazz_extended", rhythm: "organ_comp" }) if appropriate.
+- When the user says "Add a ...", "Layer in ...", or "Bring in ..." a new instrument (guitar, arp, strings, brass, percussion, counter melody), emit tracks.add!
+- When the user says "Remove / delete / drop the ..." custom track, emit tracks.remove!
+- When the user says "Mute / unmute / solo / turn down / turn up the ...", emit tracks.set_mixer!
 - If the user provides an audio clip of humming or singing (mode="hum"), transcribe the pitch contour and rhythm musically into transcribe_melody notes aligned to the active chord progression, and set "transcript" to a brief description of what was sung/hummed.
 - If the user provides spoken voice audio (mode="command"), transcribe the words into "transcript" and compile them into studio actions.
 - Keep "summary" concise (1 short sentence, studio-console tone).
@@ -74,6 +95,9 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
               'voice_engine',
               'drums.set_kit',
               'transcribe_melody',
+              'tracks.add',
+              'tracks.remove',
+              'tracks.set_mixer',
             ],
           },
           params: {
@@ -92,16 +116,29 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
               vibe: { type: 'string' },
               voicings: { type: 'string' },
               rhythm: { type: 'string' },
-              track: {
-                type: 'string',
-                enum: ['drums', 'bass', 'harmony', 'lead'],
-              },
+              track: { type: 'string' },
               preset: { type: 'string' },
               effects: {
                 type: 'array',
                 items: { type: 'string' },
               },
               kit: { type: 'string' },
+              name: { type: 'string' },
+              instrument: {
+                type: 'string',
+                enum: [
+                  'arpeggiator',
+                  'strings_pad',
+                  'funk_guitar',
+                  'brass_stabs',
+                  'percussion',
+                  'counter_melody',
+                ],
+              },
+              target: { type: 'string' },
+              muted: { type: 'boolean' },
+              solo: { type: 'boolean' },
+              volumeDb: { type: 'number' },
               notes: {
                 type: 'array',
                 items: {
@@ -211,6 +248,54 @@ function sanitizeActions(rawActions: unknown): Array<{ type: string; params: Rec
                   duration: String(n.duration ?? '8n'),
                   ...(typeof n.velocity === 'number' ? { velocity: n.velocity } : {}),
                 })),
+            },
+          });
+        }
+        break;
+      case 'tracks.add':
+        if (typeof p.instrument === 'string' || typeof p.name === 'string') {
+          clean.push({
+            type: item.type,
+            params: {
+              name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : String(p.instrument || 'New Track'),
+              instrument: typeof p.instrument === 'string' ? p.instrument : 'arpeggiator',
+              ...(typeof p.pattern === 'string' ? { pattern: p.pattern } : {}),
+              ...(Array.isArray(p.effects) ? { effects: p.effects.map(String) } : {}),
+              ...(typeof p.volumeDb === 'number' && Number.isFinite(p.volumeDb)
+                ? { volumeDb: p.volumeDb }
+                : {}),
+              ...(Array.isArray(p.notes) && p.notes.length > 0
+                ? {
+                    notes: p.notes
+                      .filter((n): n is Record<string, unknown> => Boolean(n && typeof n === 'object'))
+                      .map((n) => ({
+                        note: String(n.note ?? 'C5'),
+                        beat: Number(n.beat ?? 0),
+                        duration: String(n.duration ?? '8n'),
+                        ...(typeof n.velocity === 'number' ? { velocity: n.velocity } : {}),
+                      })),
+                  }
+                : {}),
+            },
+          });
+        }
+        break;
+      case 'tracks.remove':
+        if (typeof p.target === 'string' && p.target.trim()) {
+          clean.push({ type: item.type, params: { target: p.target.trim() } });
+        }
+        break;
+      case 'tracks.set_mixer':
+        if (typeof p.track === 'string' && p.track.trim()) {
+          clean.push({
+            type: item.type,
+            params: {
+              track: p.track.trim(),
+              ...(typeof p.muted === 'boolean' ? { muted: p.muted } : {}),
+              ...(typeof p.solo === 'boolean' ? { solo: p.solo } : {}),
+              ...(typeof p.volumeDb === 'number' && Number.isFinite(p.volumeDb)
+                ? { volumeDb: p.volumeDb }
+                : {}),
             },
           });
         }

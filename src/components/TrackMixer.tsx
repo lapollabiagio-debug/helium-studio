@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Sliders } from 'lucide-react';
+import { Plus, Sliders, X } from 'lucide-react';
 import { studioAudioEngine } from '../audio/StudioAudioEngine';
 import type {
+  CustomInstrument,
+  CustomTrackPattern,
   DrumKit,
   GrooveStyle,
   HarmonyPreset,
@@ -18,10 +20,23 @@ interface TrackMixerProps {
   onTrackMute: (track: TrackId, muted: boolean) => void;
   onTrackSolo: (track: TrackId, solo: boolean) => void;
   onTrackVolume: (track: TrackId, volumeDb: number) => void;
+  onCustomTrackMute: (id: string, muted: boolean) => void;
+  onCustomTrackSolo: (id: string, solo: boolean) => void;
+  onCustomTrackVolume: (id: string, volumeDb: number) => void;
+  onCustomTrackPattern: (id: string, pattern: CustomTrackPattern) => void;
   onBassFilter: (cutoffHz: number, resonance: number) => void;
   onLeadActiveChange: (active: boolean) => void;
   onQuickAction: (action: StudioAction, label: string) => void;
 }
+
+const CUSTOM_INSTRUMENT_OPTIONS: Array<{ value: CustomInstrument; label: string }> = [
+  { value: 'funk_guitar', label: 'Funk Guitar' },
+  { value: 'arpeggiator', label: 'Arpeggiator' },
+  { value: 'strings_pad', label: 'Warm Strings' },
+  { value: 'brass_stabs', label: 'Brass Stabs' },
+  { value: 'percussion', label: 'Percussion' },
+  { value: 'counter_melody', label: 'Counter Lead' },
+];
 
 export function TrackMixer({
   state,
@@ -29,6 +44,10 @@ export function TrackMixer({
   onTrackMute,
   onTrackSolo,
   onTrackVolume,
+  onCustomTrackMute,
+  onCustomTrackSolo,
+  onCustomTrackVolume,
+  onCustomTrackPattern,
   onBassFilter,
   onLeadActiveChange,
   onQuickAction,
@@ -39,6 +58,8 @@ export function TrackMixer({
     harmony: 0,
     lead: 0,
   });
+  const [customLevels, setCustomLevels] = useState<Record<string, number>>({});
+  const [newInstrument, setNewInstrument] = useState<CustomInstrument>('funk_guitar');
 
   useEffect(() => {
     let rafId = 0;
@@ -47,6 +68,7 @@ export function TrackMixer({
       if (ts - lastUpdate >= 48) {
         lastUpdate = ts;
         setLevels(studioAudioEngine.getTrackLevels());
+        setCustomLevels(studioAudioEngine.getCustomTrackLevels());
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -54,26 +76,67 @@ export function TrackMixer({
     return () => cancelAnimationFrame(rafId);
   }, []);
 
-  const anySolo = (Object.values(state.tracks) as Array<{ solo: boolean }>).some((t) => t.solo);
+  const anySolo =
+    (Object.values(state.tracks) as Array<{ solo: boolean }>).some((t) => t.solo) ||
+    state.customTracks.some((t) => t.solo);
+
   const isTrackAudible = (id: TrackId) =>
     !state.tracks[id].muted && (!anySolo || state.tracks[id].solo);
 
+  const isCustomAudible = (muted: boolean, solo: boolean) => !muted && (!anySolo || solo);
+
+  const totalTrackCount = 4 + state.customTracks.length;
+
+  const handleAddTrack = () => {
+    const opt = CUSTOM_INSTRUMENT_OPTIONS.find((o) => o.value === newInstrument);
+    const label = opt?.label || 'New Track';
+    onQuickAction(
+      {
+        type: 'tracks.add',
+        params: {
+          name: label,
+          instrument: newInstrument,
+        },
+      },
+      `Add Track -> ${label}`,
+    );
+  };
+
   return (
-    <section className="rack-panel" aria-label="4-Track Synthesizer Mixer">
+    <section className="rack-panel" aria-label="Multi-Track Synthesizer Mixer">
       <div className="rack-header">
         <h2 className="rack-title">
           <Sliders size={13} color="var(--amber)" />
-          <span>4-Track Synthesized Channel Rack</span>
+          <span>{totalTrackCount}-Track Synthesized Channel Rack</span>
         </h2>
-        <span
-          style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 10.5,
-            color: 'var(--text-muted)',
-          }}
-        >
-          QUANTIZED TO NEXT BAR (@1m)
-        </span>
+
+        <div className="rack-add-controls">
+          <select
+            id="select-new-track-instrument"
+            aria-label="New track instrument"
+            className="studio-select"
+            style={{ width: 132, height: 26, fontSize: 11 }}
+            value={newInstrument}
+            onChange={(e) => setNewInstrument(e.target.value as CustomInstrument)}
+          >
+            {CUSTOM_INSTRUMENT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <button
+            id="btn-add-track"
+            type="button"
+            className="btn-add-track"
+            disabled={state.customTracks.length >= 6}
+            onClick={handleAddTrack}
+            title="Add a new harmonized synthesizer track (quantized to next bar)"
+          >
+            <Plus size={12} />
+            <span>ADD TRACK</span>
+          </button>
+        </div>
       </div>
 
       <div className="track-grid">
@@ -450,6 +513,112 @@ export function TrackMixer({
             />
           </div>
         </article>
+
+        {/* Dynamically Added Custom Tracks (05, 06, ...) */}
+        {state.customTracks.map((track, idx) => (
+          <article
+            key={track.id}
+            className={`track-strip is-custom ${
+              !isCustomAudible(track.muted, track.solo) ? 'is-muted' : ''
+            }`}
+          >
+            <div className="track-head">
+              <div className="track-name-wrap">
+                <span className="track-index">{String(5 + idx).padStart(2, '0')}</span>
+                <h3 className="track-name" title={track.name}>
+                  {track.name}
+                </h3>
+              </div>
+              <div className="track-ms-buttons">
+                <button
+                  type="button"
+                  className={`btn-ms ${track.muted ? 'is-mute-on' : ''}`}
+                  onClick={() => onCustomTrackMute(track.id, !track.muted)}
+                  aria-label={`Mute ${track.name}`}
+                >
+                  M
+                </button>
+                <button
+                  type="button"
+                  className={`btn-ms ${track.solo ? 'is-solo-on' : ''}`}
+                  onClick={() => onCustomTrackSolo(track.id, !track.solo)}
+                  aria-label={`Solo ${track.name}`}
+                >
+                  S
+                </button>
+                <button
+                  type="button"
+                  className="btn-ms btn-remove-track"
+                  onClick={() =>
+                    onQuickAction(
+                      { type: 'tracks.remove', params: { target: track.id } },
+                      `Remove Track -> ${track.name}`,
+                    )
+                  }
+                  aria-label={`Remove ${track.name}`}
+                  title={`Remove ${track.name} on next bar`}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            </div>
+
+            <div className="meter-bar-track" aria-hidden="true">
+              <div
+                className="meter-bar-fill"
+                style={{ width: `${Math.round((customLevels[track.id] ?? 0) * 100)}%` }}
+              />
+            </div>
+
+            <div className="track-control-group">
+              <label className="track-control-label" htmlFor={`select-pattern-${track.id}`}>
+                <span>Pattern</span>
+              </label>
+              <select
+                id={`select-pattern-${track.id}`}
+                className="studio-select"
+                value={track.pattern}
+                onChange={(e) =>
+                  onCustomTrackPattern(track.id, e.target.value as CustomTrackPattern)
+                }
+              >
+                <option value="arp_up">arp_up</option>
+                <option value="arp_down">arp_down</option>
+                <option value="arp_bounce">arp_bounce</option>
+                <option value="sustain_swell">sustain_swell</option>
+                <option value="funk_16th">funk_16th</option>
+                <option value="offbeat_stabs">offbeat_stabs</option>
+                <option value="poly_perc">poly_perc</option>
+                <option value="melodic_counter">melodic_counter</option>
+              </select>
+            </div>
+
+            <div className="fx-tag-row">
+              <span className="fx-tag">{track.instrument}</span>
+              {track.effects.slice(0, 2).map((fx) => (
+                <span key={fx} className="fx-tag is-cyan">
+                  {fx}
+                </span>
+              ))}
+            </div>
+
+            <div className="track-control-group" style={{ marginTop: 'auto' }}>
+              <div className="track-control-label">
+                <span>Level</span>
+                <span>{track.volumeDb} dB</span>
+              </div>
+              <input
+                type="range"
+                className="studio-slider"
+                min={-30}
+                max={6}
+                step={1}
+                value={track.volumeDb}
+                onChange={(e) => onCustomTrackVolume(track.id, Number(e.target.value))}
+              />
+            </div>
+          </article>
+        ))}
       </div>
 
       {/* 16-Step Sequencer Playhead */}

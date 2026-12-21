@@ -615,7 +615,35 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-/* --- 4-Track Channel Rack / Mixer --- */
+/* --- Multi-Track Channel Rack / Mixer --- */
+.rack-add-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-add-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: var(--amber-dim);
+  color: var(--amber-text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.btn-add-track:hover:not(:disabled) {
+  background: var(--amber);
+  color: #0b0c0e;
+}
+
 .track-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -631,6 +659,35 @@ button:disabled {
   gap: 11px;
   min-width: 0;
   transition: background 150ms ease;
+}
+
+.track-strip.is-custom {
+  background: #13161d;
+}
+
+.track-strip.is-custom .track-name {
+  font-size: 12.5px;
+}
+
+.track-strip.is-custom .track-ms-buttons {
+  gap: 3px;
+}
+
+.track-strip.is-custom .btn-ms {
+  width: 20px;
+  height: 20px;
+}
+
+.btn-remove-track {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-remove-track:hover {
+  background: var(--coral-dim);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
 }
 
 .track-strip.is-muted {

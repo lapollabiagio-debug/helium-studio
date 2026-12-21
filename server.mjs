@@ -56,6 +56,18 @@ Supported action types and exact parameter semantics:
    - params.kit: one of "afro_perc" | "disco_vintage" | "techno_punch" | "acoustic_live" | "808" | "909"
 8. "transcribe_melody"
    - params.notes: array of { note: string, beat: number, duration: string, velocity?: number }
+9. "tracks.add"
+   - Adds a new synthesized track channel harmonized to the active chords
+   - params.name: e.g. "Funk Guitar", "Arpeggiator", "Warm Strings", "Brass Stabs", "Percussion", "Counter Lead"
+   - params.instrument: one of "arpeggiator" | "strings_pad" | "funk_guitar" | "brass_stabs" | "percussion" | "counter_melody"
+   - params.pattern: optional one of "arp_up" | "arp_down" | "arp_bounce" | "sustain_swell" | "funk_16th" | "offbeat_stabs" | "poly_perc" | "melodic_counter"
+   - params.effects: optional array of effect tags
+   - params.volumeDb: optional number
+10. "tracks.remove"
+   - params.target: custom track id, name, instrument keyword, or "all"
+11. "tracks.set_mixer"
+   - params.track: core track ("drums" | "bass" | "harmony" | "lead") or custom track name
+   - params.muted: optional boolean, params.solo: optional boolean, params.volumeDb: optional number
 
 Only output valid JSON matching the schema.`;
 
@@ -80,6 +92,9 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
               'voice_engine',
               'drums.set_kit',
               'transcribe_melody',
+              'tracks.add',
+              'tracks.remove',
+              'tracks.set_mixer',
             ],
           },
           params: {
@@ -92,10 +107,26 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
               vibe: { type: 'string' },
               voicings: { type: 'string' },
               rhythm: { type: 'string' },
-              track: { type: 'string', enum: ['drums', 'bass', 'harmony', 'lead'] },
+              track: { type: 'string' },
               preset: { type: 'string' },
               effects: { type: 'array', items: { type: 'string' } },
               kit: { type: 'string' },
+              name: { type: 'string' },
+              instrument: {
+                type: 'string',
+                enum: [
+                  'arpeggiator',
+                  'strings_pad',
+                  'funk_guitar',
+                  'brass_stabs',
+                  'percussion',
+                  'counter_melody',
+                ],
+              },
+              target: { type: 'string' },
+              muted: { type: 'boolean' },
+              solo: { type: 'boolean' },
+              volumeDb: { type: 'number' },
               notes: {
                 type: 'array',
                 items: {
@@ -185,6 +216,38 @@ function sanitizeActions(rawActions) {
                   duration: String(n.duration ?? '8n'),
                   ...(typeof n.velocity === 'number' ? { velocity: n.velocity } : {}),
                 })),
+            },
+          });
+        }
+        break;
+      case 'tracks.add':
+        if (typeof p.instrument === 'string' || typeof p.name === 'string') {
+          clean.push({
+            type: item.type,
+            params: {
+              name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : String(p.instrument || 'New Track'),
+              instrument: typeof p.instrument === 'string' ? p.instrument : 'arpeggiator',
+              ...(typeof p.pattern === 'string' ? { pattern: p.pattern } : {}),
+              ...(Array.isArray(p.effects) ? { effects: p.effects.map(String) } : {}),
+              ...(typeof p.volumeDb === 'number' && Number.isFinite(p.volumeDb) ? { volumeDb: p.volumeDb } : {}),
+            },
+          });
+        }
+        break;
+      case 'tracks.remove':
+        if (typeof p.target === 'string' && p.target.trim()) {
+          clean.push({ type: item.type, params: { target: p.target.trim() } });
+        }
+        break;
+      case 'tracks.set_mixer':
+        if (typeof p.track === 'string' && p.track.trim()) {
+          clean.push({
+            type: item.type,
+            params: {
+              track: p.track.trim(),
+              ...(typeof p.muted === 'boolean' ? { muted: p.muted } : {}),
+              ...(typeof p.solo === 'boolean' ? { solo: p.solo } : {}),
+              ...(typeof p.volumeDb === 'number' && Number.isFinite(p.volumeDb) ? { volumeDb: p.volumeDb } : {}),
             },
           });
         }

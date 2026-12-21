@@ -354,6 +354,25 @@ export function App() {
     studioAudioEngine.setTrackVolume(track, volumeDb);
   }, []);
 
+  const handleCustomTrackMute = useCallback((id: string, muted: boolean) => {
+    studioAudioEngine.setCustomTrackMute(id, muted);
+  }, []);
+
+  const handleCustomTrackSolo = useCallback((id: string, solo: boolean) => {
+    studioAudioEngine.setCustomTrackSolo(id, solo);
+  }, []);
+
+  const handleCustomTrackVolume = useCallback((id: string, volumeDb: number) => {
+    studioAudioEngine.setCustomTrackVolume(id, volumeDb);
+  }, []);
+
+  const handleCustomTrackPattern = useCallback(
+    (id: string, pattern: import('./types/studio').CustomTrackPattern) => {
+      studioAudioEngine.setCustomTrackPattern(id, pattern);
+    },
+    [],
+  );
+
   const handleBassFilter = useCallback((cutoffHz: number, resonance: number) => {
     studioAudioEngine.setBassFilter(cutoffHz, resonance);
   }, []);
@@ -424,6 +443,10 @@ export function App() {
             onTrackMute={handleTrackMute}
             onTrackSolo={handleTrackSolo}
             onTrackVolume={handleTrackVolume}
+            onCustomTrackMute={handleCustomTrackMute}
+            onCustomTrackSolo={handleCustomTrackSolo}
+            onCustomTrackVolume={handleCustomTrackVolume}
+            onCustomTrackPattern={handleCustomTrackPattern}
             onBassFilter={handleBassFilter}
             onLeadActiveChange={handleLeadActive}
             onQuickAction={handleQuickAction}
