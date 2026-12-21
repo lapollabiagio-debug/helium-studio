@@ -25,9 +25,10 @@ interface VoiceCommandBarProps {
 
 const EXAMPLE_COMMANDS = [
   'Switch to a disco groove at 120 BPM',
+  'Add a vocal choir',
+  'Add an AI vocal saying feel the rhythm in your soul',
   'Add a funky guitar track',
   'Add an arpeggiator',
-  'Add warm strings',
   'Change the progression to Dm7 - G7 - Cmaj7 - A7',
   'Swap the keys to an organ with a Leslie speaker and phaser',
   'Go live drums',

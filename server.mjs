@@ -58,16 +58,24 @@ Supported action types and exact parameter semantics:
    - params.notes: array of { note: string, beat: number, duration: string, velocity?: number }
 9. "tracks.add"
    - Adds a new synthesized track channel harmonized to the active chords
-   - params.name: e.g. "Funk Guitar", "Arpeggiator", "Warm Strings", "Brass Stabs", "Percussion", "Counter Lead"
-   - params.instrument: one of "arpeggiator" | "strings_pad" | "funk_guitar" | "brass_stabs" | "percussion" | "counter_melody"
-   - params.pattern: optional one of "arp_up" | "arp_down" | "arp_bounce" | "sustain_swell" | "funk_16th" | "offbeat_stabs" | "poly_perc" | "melodic_counter"
+   - params.name: e.g. "Funk Guitar", "Arpeggiator", "Warm Strings", "Brass Stabs", "Percussion", "Counter Lead", "Vocal Choir"
+   - params.instrument: one of "arpeggiator" | "strings_pad" | "funk_guitar" | "brass_stabs" | "percussion" | "counter_melody" | "vocal_choir"
+   - params.pattern: optional one of "arp_up" | "arp_down" | "arp_bounce" | "sustain_swell" | "funk_16th" | "offbeat_stabs" | "poly_perc" | "melodic_counter" | "choir_swell" | "vocal_chops"
    - params.effects: optional array of effect tags
    - params.volumeDb: optional number
 10. "tracks.remove"
-   - params.target: custom track id, name, instrument keyword, or "all"
+   - params.target: custom/vocal track id, name, instrument keyword, or "all"
 11. "tracks.set_mixer"
-   - params.track: core track ("drums" | "bass" | "harmony" | "lead") or custom track name
+   - params.track: core track ("drums" | "bass" | "harmony" | "lead") or custom/vocal track name
    - params.muted: optional boolean, params.solo: optional boolean, params.volumeDb: optional number
+12. "vocals.generate_drop"
+   - Synthesizes an AI house vocal drop / spoken phrase via Gemini TTS and loops it on a dedicated vocal track
+   - params.text: exact short vocal phrase (2-10 words)
+   - params.name: optional track name
+   - params.style: optional delivery style
+   - params.voice: optional one of "Kore" | "Aoede" | "Puck" | "Fenrir" | "Charon" | "Zephyr"
+   - params.bars: optional 2 or 4 (default 4)
+   - params.pitchSemitones: optional number (-12 to 12)
 
 Only output valid JSON matching the schema.`;
 
@@ -95,12 +103,13 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
               'tracks.add',
               'tracks.remove',
               'tracks.set_mixer',
+              'vocals.generate_drop',
             ],
           },
           params: {
             type: 'object',
             properties: {
-              style: { type: 'string', enum: ['afro_house', 'disco', 'melodic_techno', 'live_drums'] },
+              style: { type: 'string' },
               bpm: { type: 'number' },
               chords: { type: 'array', items: { type: 'string' } },
               pattern: { type: 'string' },
@@ -121,12 +130,17 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
                   'brass_stabs',
                   'percussion',
                   'counter_melody',
+                  'vocal_choir',
                 ],
               },
               target: { type: 'string' },
               muted: { type: 'boolean' },
               solo: { type: 'boolean' },
               volumeDb: { type: 'number' },
+              text: { type: 'string' },
+              voice: { type: 'string' },
+              bars: { type: 'number' },
+              pitchSemitones: { type: 'number' },
               notes: {
                 type: 'array',
                 items: {
@@ -252,9 +266,58 @@ function sanitizeActions(rawActions) {
           });
         }
         break;
+      case 'vocals.generate_drop':
+        if (typeof p.text === 'string' && p.text.trim()) {
+          const barsNum = Number(p.bars);
+          clean.push({
+            type: item.type,
+            params: {
+              text: p.text.trim().slice(0, 160),
+              ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name.trim().slice(0, 32) } : {}),
+              ...(typeof p.style === 'string' && p.style.trim() ? { style: p.style.trim().slice(0, 160) } : {}),
+              ...(typeof p.voice === 'string' && p.voice.trim() ? { voice: p.voice.trim() } : {}),
+              bars: barsNum === 2 ? 2 : 4,
+              ...(typeof p.pitchSemitones === 'number' && Number.isFinite(p.pitchSemitones)
+                ? { pitchSemitones: Math.max(-12, Math.min(12, Math.round(p.pitchSemitones))) }
+                : {}),
+            },
+          });
+        }
+        break;
     }
   }
   return clean;
+}
+
+const VALID_TTS_VOICES = new Set(['Kore', 'Aoede', 'Puck', 'Fenrir', 'Charon', 'Zephyr']);
+
+function ensureWavAudio(audioBase64, mimeType) {
+  const buf = Buffer.from(audioBase64, 'base64');
+  const isRiff = buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF';
+  const lowerMime = (mimeType || '').toLowerCase();
+  if (isRiff || lowerMime.includes('mpeg') || lowerMime.includes('mp3') || lowerMime.includes('ogg')) {
+    return { audioBase64, mimeType: isRiff ? 'audio/wav' : mimeType };
+  }
+  const rateMatch = lowerMime.match(/rate=(\d+)/);
+  const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + buf.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(buf.length, 40);
+  return {
+    audioBase64: Buffer.concat([header, buf]).toString('base64'),
+    mimeType: 'audio/wav',
+  };
 }
 
 function sendJson(res, statusCode, data) {
@@ -477,6 +540,119 @@ const server = http.createServer(async (req, res) => {
             ? 'Gemini Helium and fallback models are temporarily overloaded (503). Retry in a few seconds.'
             : `Gemini request failed: ${msg}`,
         model,
+      });
+    }
+    return;
+  }
+
+  if (urlPath === '/api/vocal-tts' && req.method === 'POST') {
+    const startedAt = Date.now();
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+
+    if (!apiKey) {
+      sendJson(res, 503, {
+        error: 'MISSING_API_KEY',
+        message: 'GEMINI_API_KEY is not configured on the server. Configure GEMINI_API_KEY to synthesize AI vocal drops.',
+      });
+      return;
+    }
+
+    let body;
+    try {
+      body = await readJsonBody(req, 1024 * 1024);
+    } catch {
+      sendJson(res, 400, { error: 'INVALID_JSON', message: 'Request body must be valid JSON.' });
+      return;
+    }
+
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 180) : '';
+    const style =
+      typeof body.style === 'string' && body.style.trim()
+        ? body.style.trim().slice(0, 180)
+        : 'soulful, warm, rhythmic deep house studio vocalist';
+    const rawVoice = typeof body.voice === 'string' ? body.voice.trim() : 'Kore';
+    const voiceName = VALID_TTS_VOICES.has(rawVoice) ? rawVoice : 'Kore';
+
+    if (!text) {
+      sendJson(res, 400, { error: 'EMPTY_TEXT', message: 'Enter a vocal phrase to generate.' });
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
+      const ttsModels = [
+        'gemini-3.8-flash-tts',
+        'gemini-3.8-flash-lite-tts',
+        'gemini-2.5-flash-preview-tts',
+      ];
+
+      let audioBase64 = '';
+      let audioMimeType = 'audio/wav';
+      let usedModel = ttsModels[0];
+      let lastErr = null;
+
+      for (const candidateModel of ttsModels) {
+        try {
+          const is38 = candidateModel.includes('3.8');
+          const part = is38
+            ? { text, speechMetadata: { style } }
+            : { text: style ? `Speak in a ${style} style: ${text}` : text };
+
+          const response = await ai.models.generateContent({
+            model: candidateModel,
+            contents: [{ role: 'user', parts: [part] }],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+            },
+          });
+
+          const parts = response.candidates?.[0]?.content?.parts ?? [];
+          const audioPart = parts.find((pt) => Boolean(pt.inlineData?.data));
+          if (audioPart?.inlineData?.data) {
+            audioBase64 = audioPart.inlineData.data;
+            audioMimeType = audioPart.inlineData.mimeType || 'audio/wav';
+            usedModel = candidateModel;
+            break;
+          }
+          lastErr = new Error(`Model ${candidateModel} returned no audio data.`);
+        } catch (e) {
+          lastErr = e;
+          const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+          if (msg.includes('401') || msg.includes('403') || msg.includes('api key')) {
+            throw e;
+          }
+        }
+      }
+
+      if (!audioBase64) {
+        throw lastErr ?? new Error('Gemini TTS models did not return audio.');
+      }
+
+      const normalized = ensureWavAudio(audioBase64, audioMimeType);
+      sendJson(res, 200, {
+        audioBase64: normalized.audioBase64,
+        mimeType: normalized.mimeType,
+        model: usedModel,
+        voice: voiceName,
+        latencyMs: Date.now() - startedAt,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const lower = msg.toLowerCase();
+      const is429 = lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota');
+      const is503 = lower.includes('503') || lower.includes('unavailable');
+      sendJson(res, is429 ? 429 : is503 ? 503 : 502, {
+        error: is429 ? 'RATE_LIMITED' : is503 ? 'MODEL_OVERLOADED' : 'TTS_ERROR',
+        message: is429
+          ? 'Gemini TTS rate limit reached. Wait ~20 seconds and retry.'
+          : is503
+            ? 'Gemini TTS is briefly busy (503). Retry in a few seconds.'
+            : `Vocal synthesis failed: ${msg}`,
       });
     }
     return;

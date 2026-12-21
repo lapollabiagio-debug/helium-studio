@@ -39,28 +39,38 @@ Supported action types and exact parameter semantics:
 
 9. "tracks.add"
    - Adds a brand-new live synthesized track channel to the song, harmonized to the active chords!
-   - params.name: short display name, e.g. "Funk Guitar", "Arpeggiator", "Warm Strings", "Brass Stabs", "Percussion", "Counter Lead"
-   - params.instrument: one of "arpeggiator" | "strings_pad" | "funk_guitar" | "brass_stabs" | "percussion" | "counter_melody"
-   - params.pattern: optional one of "arp_up" | "arp_down" | "arp_bounce" | "sustain_swell" | "funk_16th" | "offbeat_stabs" | "poly_perc" | "melodic_counter"
-   - params.effects: optional array of effect tags e.g. ["phaser", "chorus", "delay", "reverb"]
+   - params.name: short display name, e.g. "Funk Guitar", "Arpeggiator", "Warm Strings", "Brass Stabs", "Percussion", "Counter Lead", "Vocal Choir"
+   - params.instrument: one of "arpeggiator" | "strings_pad" | "funk_guitar" | "brass_stabs" | "percussion" | "counter_melody" | "vocal_choir"
+   - params.pattern: optional one of "arp_up" | "arp_down" | "arp_bounce" | "sustain_swell" | "funk_16th" | "offbeat_stabs" | "poly_perc" | "melodic_counter" | "choir_swell" | "vocal_chops"
+   - params.effects: optional array of effect tags e.g. ["phaser", "chorus", "delay", "reverb", "formant"]
    - params.volumeDb: optional number (-24 to 0)
    - params.notes: optional melody notes array for "counter_melody"
 10. "tracks.remove"
-   - Removes a dynamically added custom track (or "all" to remove all custom tracks)
-   - params.target: track id, display name, instrument keyword (e.g. "guitar", "strings", "arp"), or "all"
+   - Removes a dynamically added custom or vocal track (or "all" to remove all added tracks)
+   - params.target: track id, display name, instrument keyword (e.g. "guitar", "strings", "arp", "choir", "vocal"), or "all"
 11. "tracks.set_mixer"
-   - Mute, unmute, solo, or adjust level of any core or custom track
-   - params.track: core track ("drums" | "bass" | "harmony" | "lead") or custom track name
+   - Mute, unmute, solo, or adjust level of any core, custom, or vocal track
+   - params.track: core track ("drums" | "bass" | "harmony" | "lead") or custom/vocal track name
    - params.muted: optional boolean
    - params.solo: optional boolean
    - params.volumeDb: optional number (-30 to +6)
+12. "vocals.generate_drop"
+   - Synthesizes an AI spoken-word / soulful house vocal drop or chant via Gemini TTS and loops it on a dedicated vocal track!
+   - params.text: exact short vocal phrase to speak/chant (2 to 10 words, e.g. "Feel the rhythm in your soul", "Hands up, let the music take control")
+   - params.name: optional short track label (e.g. "House Vocal", "Vocal Drop")
+   - params.style: optional vocal delivery style (e.g. "soulful breathy deep house vocalist, warm and rhythmic", "hypnotic whispered club vocal")
+   - params.voice: optional prebuilt voice one of "Kore" | "Aoede" | "Puck" | "Fenrir" | "Charon" | "Zephyr"
+   - params.bars: optional loop length: 2 or 4 (default 4)
+   - params.pitchSemitones: optional pitch shift (-12 to 12, default 0)
 
 Rules:
 - Emit ALL actions implied by the user's request in a single turn (for example, "Switch to a disco groove at 120 BPM and add a funky guitar track" emits compose.set_style, compose.set_bpm, and tracks.add).
 - "Go live drums" -> emit compose.set_style ({ style: "live_drums" }) AND drums.set_kit ({ kit: "acoustic_live" }).
 - "Swap the keys to an organ with a Leslie speaker and phaser" -> emit voice_engine ({ track: "harmony", preset: "organ_leslie", effects: ["leslie", "phaser", "reverb"] }) and optionally compose.generate_harmony ({ voicings: "jazz_extended", rhythm: "organ_comp" }) if appropriate.
-- When the user says "Add a ...", "Layer in ...", or "Bring in ..." a new instrument (guitar, arp, strings, brass, percussion, counter melody), emit tracks.add!
-- When the user says "Remove / delete / drop the ..." custom track, emit tracks.remove!
+- When the user asks for "vocal choir", "ooh/aah choir", or "vocal chops", emit tracks.add with instrument "vocal_choir" (pattern "vocal_chops" if they mention chops, else "choir_swell").
+- When the user asks for a spoken vocal, house vocal drop, vocal sample/phrase/hook saying words (e.g. "add an AI vocal saying feel the rhythm"), emit vocals.generate_drop!
+- When the user says "Add a ...", "Layer in ...", or "Bring in ..." a new instrument (guitar, arp, strings, brass, percussion, counter melody, vocal choir), emit tracks.add!
+- When the user says "Remove / delete / drop the ..." custom or vocal track, emit tracks.remove!
 - When the user says "Mute / unmute / solo / turn down / turn up the ...", emit tracks.set_mixer!
 - If the user provides an audio clip of humming or singing (mode="hum"), transcribe the pitch contour and rhythm musically into transcribe_melody notes aligned to the active chord progression, and set "transcript" to a brief description of what was sung/hummed.
 - If the user provides spoken voice audio (mode="command"), transcribe the words into "transcript" and compile them into studio actions.
@@ -98,6 +108,7 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
               'tracks.add',
               'tracks.remove',
               'tracks.set_mixer',
+              'vocals.generate_drop',
             ],
           },
           params: {
@@ -105,7 +116,6 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
             properties: {
               style: {
                 type: 'string',
-                enum: ['afro_house', 'disco', 'melodic_techno', 'live_drums'],
               },
               bpm: { type: 'number' },
               chords: {
@@ -133,12 +143,17 @@ const ACTION_RESPONSE_JSON_SCHEMA = {
                   'brass_stabs',
                   'percussion',
                   'counter_melody',
+                  'vocal_choir',
                 ],
               },
               target: { type: 'string' },
               muted: { type: 'boolean' },
               solo: { type: 'boolean' },
               volumeDb: { type: 'number' },
+              text: { type: 'string' },
+              voice: { type: 'string' },
+              bars: { type: 'number' },
+              pitchSemitones: { type: 'number' },
               notes: {
                 type: 'array',
                 items: {
@@ -300,10 +315,67 @@ function sanitizeActions(rawActions: unknown): Array<{ type: string; params: Rec
           });
         }
         break;
+      case 'vocals.generate_drop':
+        if (typeof p.text === 'string' && p.text.trim()) {
+          const barsNum = Number(p.bars);
+          clean.push({
+            type: item.type,
+            params: {
+              text: p.text.trim().slice(0, 160),
+              ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name.trim().slice(0, 32) } : {}),
+              ...(typeof p.style === 'string' && p.style.trim() ? { style: p.style.trim().slice(0, 160) } : {}),
+              ...(typeof p.voice === 'string' && p.voice.trim() ? { voice: p.voice.trim() } : {}),
+              bars: barsNum === 2 ? 2 : 4,
+              ...(typeof p.pitchSemitones === 'number' && Number.isFinite(p.pitchSemitones)
+                ? { pitchSemitones: Math.max(-12, Math.min(12, Math.round(p.pitchSemitones))) }
+                : {}),
+            },
+          });
+        }
+        break;
     }
   }
 
   return clean;
+}
+
+const VALID_TTS_VOICES = new Set(['Kore', 'Aoede', 'Puck', 'Fenrir', 'Charon', 'Zephyr']);
+
+function ensureWavAudio(audioBase64: string, mimeType: string): { audioBase64: string; mimeType: string } {
+  const buf = Buffer.from(audioBase64, 'base64');
+  // Check for RIFF/WAVE header (already WAV) or non-PCM encoded audio (mp3/ogg/webm)
+  const isRiff = buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF';
+  const lowerMime = (mimeType || '').toLowerCase();
+  if (isRiff || lowerMime.includes('mpeg') || lowerMime.includes('mp3') || lowerMime.includes('ogg')) {
+    return { audioBase64, mimeType: isRiff ? 'audio/wav' : mimeType };
+  }
+
+  // Wrap raw linear 16-bit PCM (e.g. audio/L16;codec=pcm;rate=24000) with a 44-byte RIFF WAV header
+  const rateMatch = lowerMime.match(/rate=(\d+)/);
+  const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + buf.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(buf.length, 40);
+
+  return {
+    audioBase64: Buffer.concat([header, buf]).toString('base64'),
+    mimeType: 'audio/wav',
+  };
 }
 
 function readRuntimeEnv(projectRoot: string): { apiKey: string; model: string } {
@@ -590,6 +662,120 @@ function attachApiMiddleware(middlewares: Connect.Server, projectRoot: string): 
           error: errorCode,
           message: friendlyMessage,
           model,
+        });
+      }
+      return;
+    }
+
+    if (urlPath === '/api/vocal-tts' && req.method === 'POST') {
+      const startedAt = Date.now();
+      const { apiKey } = readRuntimeEnv(projectRoot);
+
+      if (!apiKey) {
+        sendJson(res, 503, {
+          error: 'MISSING_API_KEY',
+          message:
+            'GEMINI_API_KEY is not configured in .env. Add your Gemini API key to synthesize AI vocal drops via Gemini TTS.',
+        });
+        return;
+      }
+
+      let body: Record<string, unknown>;
+      try {
+        body = await readJsonBody(req, 1024 * 1024);
+      } catch {
+        sendJson(res, 400, { error: 'INVALID_JSON', message: 'Request body must be valid JSON.' });
+        return;
+      }
+
+      const text = typeof body.text === 'string' ? body.text.trim().slice(0, 180) : '';
+      const style =
+        typeof body.style === 'string' && body.style.trim()
+          ? body.style.trim().slice(0, 180)
+          : 'soulful, warm, rhythmic deep house studio vocalist';
+      const rawVoice = typeof body.voice === 'string' ? body.voice.trim() : 'Kore';
+      const voiceName = VALID_TTS_VOICES.has(rawVoice) ? rawVoice : 'Kore';
+
+      if (!text) {
+        sendJson(res, 400, { error: 'EMPTY_TEXT', message: 'Enter a vocal phrase to generate.' });
+        return;
+      }
+
+      try {
+        const ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
+        const ttsModels = [
+          'gemini-3.8-flash-tts',
+          'gemini-3.8-flash-lite-tts',
+          'gemini-2.5-flash-preview-tts',
+        ];
+
+        let audioBase64 = '';
+        let audioMimeType = 'audio/wav';
+        let usedModel = ttsModels[0];
+        let lastErr: unknown = null;
+
+        for (const candidateModel of ttsModels) {
+          try {
+            const is38 = candidateModel.includes('3.8');
+            const part = is38
+              ? { text, speechMetadata: { style } }
+              : { text: style ? `Speak in a ${style} style: ${text}` : text };
+
+            const response = await ai.models.generateContent({
+              model: candidateModel,
+              contents: [{ role: 'user', parts: [part] }],
+              config: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName },
+                  },
+                },
+              },
+            });
+
+            const parts = response.candidates?.[0]?.content?.parts ?? [];
+            const audioPart = parts.find((pt) => Boolean(pt.inlineData?.data));
+            if (audioPart?.inlineData?.data) {
+              audioBase64 = audioPart.inlineData.data;
+              audioMimeType = audioPart.inlineData.mimeType || 'audio/wav';
+              usedModel = candidateModel;
+              break;
+            }
+            lastErr = new Error(`Model ${candidateModel} returned no audio data.`);
+          } catch (e) {
+            lastErr = e;
+            const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+            if (msg.includes('401') || msg.includes('403') || msg.includes('api key')) {
+              throw e;
+            }
+          }
+        }
+
+        if (!audioBase64) {
+          throw lastErr ?? new Error('Gemini TTS models did not return audio.');
+        }
+
+        const normalized = ensureWavAudio(audioBase64, audioMimeType);
+        sendJson(res, 200, {
+          audioBase64: normalized.audioBase64,
+          mimeType: normalized.mimeType,
+          model: usedModel,
+          voice: voiceName,
+          latencyMs: Date.now() - startedAt,
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const lower = msg.toLowerCase();
+        const is429 = lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota');
+        const is503 = lower.includes('503') || lower.includes('unavailable');
+        sendJson(res, is429 ? 429 : is503 ? 503 : 502, {
+          error: is429 ? 'RATE_LIMITED' : is503 ? 'MODEL_OVERLOADED' : 'TTS_ERROR',
+          message: is429
+            ? 'Gemini TTS rate limit reached. Wait ~20 seconds and retry.'
+            : is503
+              ? 'Gemini TTS is briefly busy (503). Retry in a few seconds.'
+              : `Vocal synthesis failed: ${msg}`,
         });
       }
       return;

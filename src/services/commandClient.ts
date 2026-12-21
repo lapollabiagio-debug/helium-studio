@@ -57,6 +57,44 @@ export async function sendGeminiCommand(
   return data as unknown as GeminiCommandResponse;
 }
 
+export interface GenerateVocalDropOptions {
+  text: string;
+  style?: string;
+  voice?: string;
+}
+
+export interface VocalTtsResponse {
+  audioBase64: string;
+  mimeType: string;
+  model: string;
+  voice: string;
+  latencyMs: number;
+}
+
+export async function generateVocalDrop(
+  options: GenerateVocalDropOptions,
+): Promise<VocalTtsResponse> {
+  const res = await fetch('/api/vocal-tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+
+  if (!res.ok) {
+    throw new StudioApiError(
+      typeof data.error === 'string' ? data.error : 'TTS_ERROR',
+      typeof data.message === 'string'
+        ? data.message
+        : `Vocal TTS request failed with HTTP ${res.status}`,
+      res.status,
+    );
+  }
+
+  return data as unknown as VocalTtsResponse;
+}
+
 /**
  * Optional local demo parser (strictly opt-in via UI toggle) so users can audition
  * the quantized 4-track audio engine before adding a GEMINI_API_KEY.
@@ -205,9 +243,34 @@ export function runOfflineDemoParser(
       actions.push({ type: 'tracks.remove', params: { target: 'percussion' } });
     } else if (lower.includes('counter')) {
       actions.push({ type: 'tracks.remove', params: { target: 'counter' } });
+    } else if (lower.includes('choir') || lower.includes('vocal')) {
+      actions.push({ type: 'tracks.remove', params: { target: 'vocal' } });
     }
-  } else if (wantsAdd) {
-    if (lower.includes('guitar') || lower.includes('funk')) {
+  } else if (wantsAdd || lower.includes('vocal saying') || lower.includes('vocal drop')) {
+    const sayingMatch = text.match(/(?:saying|with words|chanting|vocal drop)\s+["']?([^"'\n.!?]+)["']?/i);
+    if (sayingMatch && sayingMatch[1]?.trim()) {
+      actions.push({
+        type: 'vocals.generate_drop',
+        params: {
+          text: sayingMatch[1].trim(),
+          name: 'AI Vocal',
+          voice: lower.includes('deep') || lower.includes('male') ? 'Fenrir' : 'Kore',
+          bars: lower.includes('2 bar') ? 2 : 4,
+          style: 'soulful, warm, rhythmic deep house studio vocalist',
+        },
+      });
+    } else if (lower.includes('choir') || lower.includes('vocal chop') || lower.includes('vocals') || lower.includes('vocal')) {
+      const chops = lower.includes('chop');
+      actions.push({
+        type: 'tracks.add',
+        params: {
+          name: chops ? 'Vocal Chops' : 'Vocal Choir',
+          instrument: 'vocal_choir',
+          pattern: chops ? 'vocal_chops' : 'choir_swell',
+          effects: ['formant', 'chorus', 'reverb'],
+        },
+      });
+    } else if (lower.includes('guitar') || lower.includes('funk')) {
       actions.push({
         type: 'tracks.add',
         params: {

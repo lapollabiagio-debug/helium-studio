@@ -44,7 +44,8 @@ export type CustomInstrument =
   | 'funk_guitar'
   | 'brass_stabs'
   | 'percussion'
-  | 'counter_melody';
+  | 'counter_melody'
+  | 'vocal_choir';
 
 export type CustomTrackPattern =
   | 'arp_up'
@@ -54,7 +55,11 @@ export type CustomTrackPattern =
   | 'funk_16th'
   | 'offbeat_stabs'
   | 'poly_perc'
-  | 'melodic_counter';
+  | 'melodic_counter'
+  | 'choir_swell'
+  | 'vocal_chops';
+
+export type VocalVoiceName = 'Kore' | 'Aoede' | 'Puck' | 'Fenrir' | 'Charon' | 'Zephyr';
 
 export interface MelodyNote {
   note: string;
@@ -82,6 +87,21 @@ export interface CustomTrack {
   solo: boolean;
   volumeDb: number;
   notes?: MelodyNote[];
+}
+
+export interface VocalTrack {
+  id: string;
+  name: string;
+  source: 'recorded' | 'tts';
+  bars: 2 | 4;
+  phrase?: string;
+  voice?: string;
+  pitchSemitones: number;
+  fxWet: boolean;
+  muted: boolean;
+  solo: boolean;
+  volumeDb: number;
+  durationSec: number;
 }
 
 export interface StudioState {
@@ -112,6 +132,7 @@ export interface StudioState {
   masterVolumeDb: number;
   tracks: Record<TrackId, TrackMixerState>;
   customTracks: CustomTrack[];
+  vocalTracks: VocalTrack[];
 }
 
 // --- Typed Gemini Helium Action Protocol ---
@@ -207,6 +228,18 @@ export interface SetMixerAction {
   };
 }
 
+export interface GenerateVocalDropAction {
+  type: 'vocals.generate_drop';
+  params: {
+    text: string;
+    name?: string;
+    style?: string;
+    voice?: VocalVoiceName | string;
+    bars?: 2 | 4;
+    pitchSemitones?: number;
+  };
+}
+
 export type StudioAction =
   | SetStyleAction
   | SetBpmAction
@@ -218,7 +251,8 @@ export type StudioAction =
   | TranscribeMelodyAction
   | AddTrackAction
   | RemoveTrackAction
-  | SetMixerAction;
+  | SetMixerAction
+  | GenerateVocalDropAction;
 
 export interface GeminiCommandResponse {
   summary: string;
@@ -312,4 +346,5 @@ export const INITIAL_STUDIO_STATE: StudioState = {
     lead: { muted: false, solo: false, volumeDb: -6 },
   },
   customTracks: [],
+  vocalTracks: [],
 };

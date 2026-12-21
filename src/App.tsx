@@ -6,21 +6,26 @@ import { StudioHeader } from './components/StudioHeader';
 import { TrackMixer } from './components/TrackMixer';
 import { VisualizerStage } from './components/VisualizerStage';
 import { VoiceCommandBar } from './components/VoiceCommandBar';
+import { useVocalRecorder } from './hooks/useVocalRecorder';
 import { useVoiceCapture } from './hooks/useVoiceCapture';
 import {
   StudioApiError,
   fetchHealth,
+  generateVocalDrop,
   runOfflineDemoParser,
   sendGeminiCommand,
 } from './services/commandClient';
 import {
   INITIAL_STUDIO_STATE,
   type CommandLogEntry,
+  type CustomTrackPattern,
+  type GenerateVocalDropAction,
   type HealthStatus,
   type StudioAction,
   type StudioState,
   type TrackId,
   type TransportTelemetry,
+  type VocalVoiceName,
 } from './types/studio';
 
 function formatNow(): string {
@@ -44,6 +49,8 @@ export function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [demoMode, setDemoMode] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
+  const [ttsBusy, setTtsBusy] = useState(false);
+  const [ttsError, setTtsError] = useState<string | null>(null);
   const [commandLog, setCommandLog] = useState<CommandLogEntry[]>([]);
 
   const checkHealth = useCallback(async () => {
@@ -101,6 +108,122 @@ export function App() {
     setCommandLog((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   }, []);
 
+  const synthesizeAndAddVocalDrop = useCallback(
+    async (params: GenerateVocalDropAction['params'], logId?: string) => {
+      const id = logId ?? makeId();
+      if (!logId) {
+        appendLog({
+          id,
+          timestamp: formatNow(),
+          input: `[AI Vocal Drop] "${params.text}" (${params.voice ?? 'Kore'})`,
+          inputMode: 'text',
+          status: 'pending_api',
+          actions: [{ type: 'vocals.generate_drop', params }],
+        });
+      }
+
+      setTtsBusy(true);
+      setTtsError(null);
+      try {
+        const res = await generateVocalDrop({
+          text: params.text,
+          style: params.style,
+          voice: params.voice,
+        });
+        const bars: 2 | 4 = params.bars === 2 ? 2 : 4;
+        const track = await studioAudioEngine.addVocalTrackFromBase64(res.audioBase64, {
+          name: params.name || `AI Vocal (${res.voice})`,
+          source: 'tts',
+          bars,
+          phrase: params.text,
+          voice: res.voice,
+          pitchSemitones: params.pitchSemitones ?? 0,
+        });
+        updateLog(id, {
+          status: 'applied',
+          appliedBar: studioAudioEngine.getTelemetry().bar,
+          model: res.model,
+          latencyMs: res.latencyMs,
+          summary: `Synthesized "${params.text}" (${res.voice}, ${track.bars}-bar loop).`,
+          source: 'gemini-helium',
+        });
+      } catch (err) {
+        const code = err instanceof StudioApiError ? err.code : 'TTS_ERROR';
+        const message =
+          err instanceof Error ? err.message : 'Failed to synthesize AI vocal drop.';
+        setTtsError(message);
+        updateLog(id, {
+          status: 'error',
+          errorCode: code,
+          errorMessage: message,
+        });
+      } finally {
+        setTtsBusy(false);
+      }
+    },
+    [appendLog, updateLog],
+  );
+
+  const dispatchStudioActions = useCallback(
+    (
+      id: string,
+      actions: StudioAction[],
+      meta: {
+        input?: string;
+        model: string;
+        latencyMs: number;
+        summary: string;
+        source: 'gemini-helium' | 'offline-demo';
+      },
+    ) => {
+      const ttsActions = actions.filter(
+        (a): a is GenerateVocalDropAction => a.type === 'vocals.generate_drop',
+      );
+      const synthActions = actions.filter((a) => a.type !== 'vocals.generate_drop');
+
+      if (synthActions.length > 0) {
+        const { quantized, targetBar } = studioAudioEngine.queueActions(
+          synthActions,
+          (appliedBar) => {
+            if (ttsActions.length === 0) {
+              updateLog(id, { status: 'applied', appliedBar });
+            }
+          },
+        );
+        updateLog(id, {
+          ...(meta.input ? { input: meta.input } : {}),
+          status: ttsActions.length > 0 ? 'pending_api' : quantized ? 'queued' : 'applied',
+          targetBar,
+          appliedBar: quantized || ttsActions.length > 0 ? undefined : targetBar,
+          model: meta.model,
+          latencyMs: meta.latencyMs,
+          summary: meta.summary,
+          actions,
+          source: meta.source,
+        });
+      } else {
+        updateLog(id, {
+          ...(meta.input ? { input: meta.input } : {}),
+          status: ttsActions.length > 0 ? 'pending_api' : 'applied',
+          model: meta.model,
+          latencyMs: meta.latencyMs,
+          summary: meta.summary,
+          actions,
+          source: meta.source,
+        });
+      }
+
+      if (ttsActions.length > 0) {
+        void (async () => {
+          for (const act of ttsActions) {
+            await synthesizeAndAddVocalDrop(act.params, id);
+          }
+        })();
+      }
+    },
+    [synthesizeAndAddVocalDrop, updateLog],
+  );
+
   const executeTextOrVoiceCommand = useCallback(
     async (transcript: string, inputMode: 'voice' | 'text') => {
       const id = makeId();
@@ -122,36 +245,10 @@ export function App() {
               currentState: studioAudioEngine.getState(),
             });
 
-        if (response.actions.length === 0) {
-          updateLog(id, {
-            status: 'applied',
-            model: response.model,
-            latencyMs: response.latencyMs,
-            summary: response.summary,
-            actions: [],
-            source: response.source,
-          });
-          return;
-        }
-
-        const { quantized, targetBar } = studioAudioEngine.queueActions(
-          response.actions,
-          (appliedBar) => {
-            updateLog(id, {
-              status: 'applied',
-              appliedBar,
-            });
-          },
-        );
-
-        updateLog(id, {
-          status: quantized ? 'queued' : 'applied',
-          targetBar,
-          appliedBar: quantized ? undefined : targetBar,
+        dispatchStudioActions(id, response.actions, {
           model: response.model,
           latencyMs: response.latencyMs,
           summary: response.summary,
-          actions: response.actions,
           source: response.source,
         });
       } catch (err) {
@@ -172,7 +269,7 @@ export function App() {
         setIsBusy(false);
       }
     },
-    [appendLog, demoMode, updateLog],
+    [appendLog, demoMode, dispatchStudioActions, updateLog],
   );
 
   const executeAudioClip = useCallback(
@@ -209,35 +306,11 @@ export function App() {
           response.transcript ||
           (mode === 'hum' ? 'Transcribed hummed melody' : 'Transcribed voice command');
 
-        if (response.actions.length === 0) {
-          updateLog(id, {
-            input: displayInput,
-            status: 'applied',
-            model: response.model,
-            latencyMs: response.latencyMs,
-            summary: response.summary,
-            actions: [],
-            source: response.source,
-          });
-          return;
-        }
-
-        const { quantized, targetBar } = studioAudioEngine.queueActions(
-          response.actions,
-          (appliedBar) => {
-            updateLog(id, { status: 'applied', appliedBar });
-          },
-        );
-
-        updateLog(id, {
+        dispatchStudioActions(id, response.actions, {
           input: displayInput,
-          status: quantized ? 'queued' : 'applied',
-          targetBar,
-          appliedBar: quantized ? undefined : targetBar,
           model: response.model,
           latencyMs: response.latencyMs,
           summary: response.summary,
-          actions: response.actions,
           source: response.source,
         });
       } catch (err) {
@@ -258,7 +331,7 @@ export function App() {
         setIsBusy(false);
       }
     },
-    [appendLog, demoMode, updateLog],
+    [appendLog, demoMode, dispatchStudioActions, updateLog],
   );
 
   const voice = useVoiceCapture({
@@ -271,6 +344,30 @@ export function App() {
     },
     onMicActiveChange: (active) => {
       studioAudioEngine.setVoiceDucking(active);
+    },
+  });
+
+  const vocalRecorder = useVocalRecorder({
+    bpm: studioState.bpm,
+    selectedDeviceId: voice.selectedDeviceId,
+    onVocalRecorded: async (audioBuffer, bars) => {
+      const count = studioAudioEngine.getState().vocalTracks.filter((v) => v.source === 'recorded').length + 1;
+      const track = await studioAudioEngine.addVocalTrackFromAudioBuffer(audioBuffer, {
+        name: `Live Vocal ${count}`,
+        source: 'recorded',
+        bars,
+      });
+      appendLog({
+        id: makeId(),
+        timestamp: formatNow(),
+        input: `[Live Vocal Recorder] Recorded ${bars}-bar vocal loop`,
+        inputMode: 'voice',
+        status: 'applied',
+        appliedBar: studioAudioEngine.getTelemetry().bar,
+        model: 'web-audio-looper',
+        latencyMs: 0,
+        summary: `Mounted "${track.name}" (${track.durationSec}s) with Vocal EQ, Compressor, Pitch Shift, Delay & Reverb.`,
+      });
     },
   });
 
@@ -366,11 +463,46 @@ export function App() {
     studioAudioEngine.setCustomTrackVolume(id, volumeDb);
   }, []);
 
-  const handleCustomTrackPattern = useCallback(
-    (id: string, pattern: import('./types/studio').CustomTrackPattern) => {
-      studioAudioEngine.setCustomTrackPattern(id, pattern);
+  const handleCustomTrackPattern = useCallback((id: string, pattern: CustomTrackPattern) => {
+    studioAudioEngine.setCustomTrackPattern(id, pattern);
+  }, []);
+
+  const handleVocalTrackMute = useCallback((id: string, muted: boolean) => {
+    studioAudioEngine.setVocalTrackMute(id, muted);
+  }, []);
+
+  const handleVocalTrackSolo = useCallback((id: string, solo: boolean) => {
+    studioAudioEngine.setVocalTrackSolo(id, solo);
+  }, []);
+
+  const handleVocalTrackVolume = useCallback((id: string, volumeDb: number) => {
+    studioAudioEngine.setVocalTrackVolume(id, volumeDb);
+  }, []);
+
+  const handleVocalTrackPitch = useCallback((id: string, semitones: number) => {
+    studioAudioEngine.setVocalTrackPitch(id, semitones);
+  }, []);
+
+  const handleVocalTrackFxWet = useCallback((id: string, wet: boolean) => {
+    studioAudioEngine.setVocalTrackFxWet(id, wet);
+  }, []);
+
+  const handleVocalTrackRemove = useCallback((id: string) => {
+    studioAudioEngine.removeVocalTrack(id);
+  }, []);
+
+  const handleGenerateAiVocal = useCallback(
+    (phrase: string, voiceName: VocalVoiceName, bars: 2 | 4) => {
+      vocalRecorder.clearError();
+      void synthesizeAndAddVocalDrop({
+        text: phrase,
+        voice: voiceName,
+        bars,
+        name: `AI Vocal (${voiceName})`,
+        style: 'soulful, warm, rhythmic deep house studio vocalist',
+      });
     },
-    [],
+    [synthesizeAndAddVocalDrop, vocalRecorder],
   );
 
   const handleBassFilter = useCallback((cutoffHz: number, resonance: number) => {
@@ -440,6 +572,18 @@ export function App() {
           <TrackMixer
             state={studioState}
             telemetry={telemetry}
+            vocalRecPhase={vocalRecorder.phase}
+            vocalRecCountIn={vocalRecorder.countInBeat}
+            vocalRecProgress={vocalRecorder.recordingProgress}
+            vocalRecError={vocalRecorder.error}
+            ttsBusy={ttsBusy}
+            ttsError={ttsError}
+            onStartVocalLoop={(bars) => {
+              setTtsError(null);
+              void vocalRecorder.startVocalLoop(bars);
+            }}
+            onCancelVocalLoop={vocalRecorder.cancelRecording}
+            onGenerateAiVocal={handleGenerateAiVocal}
             onTrackMute={handleTrackMute}
             onTrackSolo={handleTrackSolo}
             onTrackVolume={handleTrackVolume}
@@ -447,6 +591,12 @@ export function App() {
             onCustomTrackSolo={handleCustomTrackSolo}
             onCustomTrackVolume={handleCustomTrackVolume}
             onCustomTrackPattern={handleCustomTrackPattern}
+            onVocalTrackMute={handleVocalTrackMute}
+            onVocalTrackSolo={handleVocalTrackSolo}
+            onVocalTrackVolume={handleVocalTrackVolume}
+            onVocalTrackPitch={handleVocalTrackPitch}
+            onVocalTrackFxWet={handleVocalTrackFxWet}
+            onVocalTrackRemove={handleVocalTrackRemove}
             onBassFilter={handleBassFilter}
             onLeadActiveChange={handleLeadActive}
             onQuickAction={handleQuickAction}

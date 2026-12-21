@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Plus, Sliders, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Mic, Plus, Sliders, Sparkles, Square, X } from 'lucide-react';
 import { studioAudioEngine } from '../audio/StudioAudioEngine';
+import type { VocalRecorderPhase } from '../hooks/useVocalRecorder';
 import type {
   CustomInstrument,
   CustomTrackPattern,
@@ -12,11 +13,21 @@ import type {
   StudioState,
   TrackId,
   TransportTelemetry,
+  VocalVoiceName,
 } from '../types/studio';
 
 interface TrackMixerProps {
   state: StudioState;
   telemetry: TransportTelemetry;
+  vocalRecPhase: VocalRecorderPhase;
+  vocalRecCountIn: number;
+  vocalRecProgress: number;
+  vocalRecError: string | null;
+  ttsBusy: boolean;
+  ttsError: string | null;
+  onStartVocalLoop: (bars: 2 | 4) => void;
+  onCancelVocalLoop: () => void;
+  onGenerateAiVocal: (phrase: string, voice: VocalVoiceName, bars: 2 | 4) => void;
   onTrackMute: (track: TrackId, muted: boolean) => void;
   onTrackSolo: (track: TrackId, solo: boolean) => void;
   onTrackVolume: (track: TrackId, volumeDb: number) => void;
@@ -24,12 +35,19 @@ interface TrackMixerProps {
   onCustomTrackSolo: (id: string, solo: boolean) => void;
   onCustomTrackVolume: (id: string, volumeDb: number) => void;
   onCustomTrackPattern: (id: string, pattern: CustomTrackPattern) => void;
+  onVocalTrackMute: (id: string, muted: boolean) => void;
+  onVocalTrackSolo: (id: string, solo: boolean) => void;
+  onVocalTrackVolume: (id: string, volumeDb: number) => void;
+  onVocalTrackPitch: (id: string, semitones: number) => void;
+  onVocalTrackFxWet: (id: string, wet: boolean) => void;
+  onVocalTrackRemove: (id: string) => void;
   onBassFilter: (cutoffHz: number, resonance: number) => void;
   onLeadActiveChange: (active: boolean) => void;
   onQuickAction: (action: StudioAction, label: string) => void;
 }
 
 const CUSTOM_INSTRUMENT_OPTIONS: Array<{ value: CustomInstrument; label: string }> = [
+  { value: 'vocal_choir', label: 'Vocal Choir' },
   { value: 'funk_guitar', label: 'Funk Guitar' },
   { value: 'arpeggiator', label: 'Arpeggiator' },
   { value: 'strings_pad', label: 'Warm Strings' },
@@ -38,9 +56,20 @@ const CUSTOM_INSTRUMENT_OPTIONS: Array<{ value: CustomInstrument; label: string 
   { value: 'counter_melody', label: 'Counter Lead' },
 ];
 
+const TTS_VOICE_OPTIONS: VocalVoiceName[] = ['Kore', 'Aoede', 'Puck', 'Fenrir', 'Charon', 'Zephyr'];
+
 export function TrackMixer({
   state,
   telemetry,
+  vocalRecPhase,
+  vocalRecCountIn,
+  vocalRecProgress,
+  vocalRecError,
+  ttsBusy,
+  ttsError,
+  onStartVocalLoop,
+  onCancelVocalLoop,
+  onGenerateAiVocal,
   onTrackMute,
   onTrackSolo,
   onTrackVolume,
@@ -48,6 +77,12 @@ export function TrackMixer({
   onCustomTrackSolo,
   onCustomTrackVolume,
   onCustomTrackPattern,
+  onVocalTrackMute,
+  onVocalTrackSolo,
+  onVocalTrackVolume,
+  onVocalTrackPitch,
+  onVocalTrackFxWet,
+  onVocalTrackRemove,
   onBassFilter,
   onLeadActiveChange,
   onQuickAction,
@@ -59,7 +94,11 @@ export function TrackMixer({
     lead: 0,
   });
   const [customLevels, setCustomLevels] = useState<Record<string, number>>({});
-  const [newInstrument, setNewInstrument] = useState<CustomInstrument>('funk_guitar');
+  const [vocalLevels, setVocalLevels] = useState<Record<string, number>>({});
+  const [newInstrument, setNewInstrument] = useState<CustomInstrument>('vocal_choir');
+  const [vocalBars, setVocalBars] = useState<2 | 4>(2);
+  const [ttsPhrase, setTtsPhrase] = useState('');
+  const [ttsVoice, setTtsVoice] = useState<VocalVoiceName>('Kore');
 
   useEffect(() => {
     let rafId = 0;
@@ -69,6 +108,7 @@ export function TrackMixer({
         lastUpdate = ts;
         setLevels(studioAudioEngine.getTrackLevels());
         setCustomLevels(studioAudioEngine.getCustomTrackLevels());
+        setVocalLevels(studioAudioEngine.getVocalTrackLevels());
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -78,14 +118,15 @@ export function TrackMixer({
 
   const anySolo =
     (Object.values(state.tracks) as Array<{ solo: boolean }>).some((t) => t.solo) ||
-    state.customTracks.some((t) => t.solo);
+    state.customTracks.some((t) => t.solo) ||
+    state.vocalTracks.some((v) => v.solo);
 
   const isTrackAudible = (id: TrackId) =>
     !state.tracks[id].muted && (!anySolo || state.tracks[id].solo);
 
-  const isCustomAudible = (muted: boolean, solo: boolean) => !muted && (!anySolo || solo);
+  const isDynamicAudible = (muted: boolean, solo: boolean) => !muted && (!anySolo || solo);
 
-  const totalTrackCount = 4 + state.customTracks.length;
+  const totalTrackCount = 4 + state.customTracks.length + state.vocalTracks.length;
 
   const handleAddTrack = () => {
     const opt = CUSTOM_INSTRUMENT_OPTIONS.find((o) => o.value === newInstrument);
@@ -102,12 +143,22 @@ export function TrackMixer({
     );
   };
 
+  const handleTtsSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = ttsPhrase.trim();
+    if (!trimmed || ttsBusy) return;
+    onGenerateAiVocal(trimmed, ttsVoice, vocalBars === 2 ? 2 : 4);
+    setTtsPhrase('');
+  };
+
+  const isVocalRecActive = vocalRecPhase !== 'idle';
+
   return (
     <section className="rack-panel" aria-label="Multi-Track Synthesizer Mixer">
       <div className="rack-header">
         <h2 className="rack-title">
           <Sliders size={13} color="var(--amber)" />
-          <span>{totalTrackCount}-Track Synthesized Channel Rack</span>
+          <span>{totalTrackCount}-Track Studio Channel Rack</span>
         </h2>
 
         <div className="rack-add-controls">
@@ -131,13 +182,93 @@ export function TrackMixer({
             className="btn-add-track"
             disabled={state.customTracks.length >= 6}
             onClick={handleAddTrack}
-            title="Add a new harmonized synthesizer track (quantized to next bar)"
+            title="Add a new harmonized synthesizer or vocal choir track (quantized to next bar)"
           >
             <Plus size={12} />
             <span>ADD TRACK</span>
           </button>
         </div>
       </div>
+
+      {/* Vocal Studio Toolbar: Live Vocal Loop Recorder + Gemini TTS AI Vocal Drops */}
+      <div className="vocal-studio-bar" aria-label="Vocal Studio Controls">
+        <div className="vocal-rec-group">
+          <select
+            id="select-vocal-bars"
+            aria-label="Vocal loop length in bars"
+            className="studio-select"
+            style={{ width: 78, height: 28, fontSize: 11 }}
+            value={vocalBars}
+            disabled={isVocalRecActive}
+            onChange={(e) => setVocalBars(Number(e.target.value) === 4 ? 4 : 2)}
+          >
+            <option value={2}>2 Bars</option>
+            <option value={4}>4 Bars</option>
+          </select>
+
+          <button
+            id="btn-record-vocal-loop"
+            type="button"
+            className={`btn-vocal-rec ${isVocalRecActive ? 'is-live' : ''}`}
+            onClick={() => (isVocalRecActive ? onCancelVocalLoop() : onStartVocalLoop(vocalBars))}
+            title="1-bar count-in then record a live synchronized vocal loop with studio FX"
+          >
+            {isVocalRecActive ? <Square size={12} /> : <Mic size={13} />}
+            <span>
+              {vocalRecPhase === 'count_in'
+                ? `COUNT-IN ${vocalRecCountIn}... (CANCEL)`
+                : vocalRecPhase === 'recording'
+                  ? `REC VOCAL ${Math.round(vocalRecProgress * 100)}%`
+                  : vocalRecPhase === 'processing'
+                    ? 'LOADING LOOP...'
+                    : 'REC VOCAL LOOP'}
+            </span>
+          </button>
+        </div>
+
+        <form className="vocal-tts-form" onSubmit={handleTtsSubmit}>
+          <input
+            id="input-ai-vocal-phrase"
+            type="text"
+            className="vocal-tts-input"
+            value={ttsPhrase}
+            onChange={(e) => setTtsPhrase(e.target.value)}
+            placeholder='AI Vocal Drop phrase... e.g. "Feel the rhythm in your soul"'
+            maxLength={140}
+            autoComplete="off"
+          />
+          <select
+            id="select-ai-vocal-voice"
+            aria-label="AI Vocal Voice"
+            className="studio-select"
+            style={{ width: 88, height: 28, fontSize: 11 }}
+            value={ttsVoice}
+            onChange={(e) => setTtsVoice(e.target.value as VocalVoiceName)}
+          >
+            {TTS_VOICE_OPTIONS.map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <button
+            id="btn-generate-ai-vocal"
+            type="submit"
+            className="btn-vocal-tts"
+            disabled={ttsBusy || !ttsPhrase.trim()}
+            title="Synthesize an AI house vocal drop via Gemini TTS and loop it in sync"
+          >
+            <Sparkles size={12} />
+            <span>{ttsBusy ? 'GENERATING...' : 'AI VOCAL'}</span>
+          </button>
+        </form>
+      </div>
+
+      {(vocalRecError || ttsError) && (
+        <div className="vocal-error-strip" role="alert">
+          {vocalRecError || ttsError}
+        </div>
+      )}
 
       <div className="track-grid">
         {/* Track 1: Drums */}
@@ -519,7 +650,7 @@ export function TrackMixer({
           <article
             key={track.id}
             className={`track-strip is-custom ${
-              !isCustomAudible(track.muted, track.solo) ? 'is-muted' : ''
+              !isDynamicAudible(track.muted, track.solo) ? 'is-muted' : ''
             }`}
           >
             <div className="track-head">
@@ -582,6 +713,8 @@ export function TrackMixer({
                   onCustomTrackPattern(track.id, e.target.value as CustomTrackPattern)
                 }
               >
+                <option value="choir_swell">choir_swell</option>
+                <option value="vocal_chops">vocal_chops</option>
                 <option value="arp_up">arp_up</option>
                 <option value="arp_down">arp_down</option>
                 <option value="arp_bounce">arp_bounce</option>
@@ -615,6 +748,117 @@ export function TrackMixer({
                 step={1}
                 value={track.volumeDb}
                 onChange={(e) => onCustomTrackVolume(track.id, Number(e.target.value))}
+              />
+            </div>
+          </article>
+        ))}
+
+        {/* Live Recorded & AI Gemini TTS Vocal Audio Tracks */}
+        {state.vocalTracks.map((vocal, idx) => (
+          <article
+            key={vocal.id}
+            className={`track-strip is-vocal ${
+              !isDynamicAudible(vocal.muted, vocal.solo) ? 'is-muted' : ''
+            }`}
+          >
+            <div className="track-head">
+              <div className="track-name-wrap">
+                <span className="track-index">
+                  {String(5 + state.customTracks.length + idx).padStart(2, '0')}
+                </span>
+                <h3 className="track-name" title={vocal.name}>
+                  {vocal.name}
+                </h3>
+              </div>
+              <div className="track-ms-buttons">
+                <button
+                  type="button"
+                  className={`btn-ms ${vocal.muted ? 'is-mute-on' : ''}`}
+                  onClick={() => onVocalTrackMute(vocal.id, !vocal.muted)}
+                  aria-label={`Mute ${vocal.name}`}
+                >
+                  M
+                </button>
+                <button
+                  type="button"
+                  className={`btn-ms ${vocal.solo ? 'is-solo-on' : ''}`}
+                  onClick={() => onVocalTrackSolo(vocal.id, !vocal.solo)}
+                  aria-label={`Solo ${vocal.name}`}
+                >
+                  S
+                </button>
+                <button
+                  type="button"
+                  className="btn-ms btn-remove-track"
+                  onClick={() => onVocalTrackRemove(vocal.id)}
+                  aria-label={`Remove ${vocal.name}`}
+                  title={`Remove ${vocal.name}`}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            </div>
+
+            <div className="meter-bar-track" aria-hidden="true">
+              <div
+                className="meter-bar-fill"
+                style={{ width: `${Math.round((vocalLevels[vocal.id] ?? 0) * 100)}%` }}
+              />
+            </div>
+
+            <div className="fx-tag-row">
+              <span className={`fx-tag ${vocal.source === 'recorded' ? 'is-coral' : 'is-cyan'}`}>
+                {vocal.source === 'recorded' ? 'LIVE VOCAL' : 'AI VOCAL'}
+              </span>
+              <span className="fx-tag">{vocal.bars} BARS</span>
+              <button
+                type="button"
+                className={`fx-tag ${vocal.fxWet ? 'is-emerald' : ''}`}
+                style={{ cursor: 'pointer' }}
+                onClick={() => onVocalTrackFxWet(vocal.id, !vocal.fxWet)}
+                title="Toggle Studio Vocal Reverb + Delay FX"
+              >
+                {vocal.fxWet ? 'FX: WET' : 'FX: DRY'}
+              </button>
+            </div>
+
+            {vocal.phrase && (
+              <div className="vocal-phrase-preview" title={vocal.phrase}>
+                &ldquo;{vocal.phrase}&rdquo;
+              </div>
+            )}
+
+            <div className="track-control-group">
+              <div className="track-control-label">
+                <span>Pitch Shift</span>
+                <span>
+                  {vocal.pitchSemitones > 0 ? `+${vocal.pitchSemitones}` : vocal.pitchSemitones} st
+                </span>
+              </div>
+              <input
+                type="range"
+                className="studio-slider"
+                min={-12}
+                max={12}
+                step={1}
+                value={vocal.pitchSemitones}
+                onChange={(e) => onVocalTrackPitch(vocal.id, Number(e.target.value))}
+              />
+            </div>
+
+            <div className="track-control-group" style={{ marginTop: 'auto' }}>
+              <div className="track-control-label">
+                <span>Level</span>
+                <span>{vocal.volumeDb} dB</span>
+              </div>
+              <input
+                type="range"
+                className="studio-slider"
+                min={-30}
+                max={6}
+                step={1}
+                value={vocal.volumeDb}
+                onChange={(e) => onVocalTrackVolume(vocal.id, Number(e.target.value))}
               />
             </div>
           </article>

@@ -17,6 +17,7 @@ import {
   type StudioState,
   type TrackId,
   type TransportTelemetry,
+  type VocalTrack,
 } from '../types/studio';
 import {
   DRUM_PATTERNS,
@@ -51,6 +52,17 @@ interface CustomTrackNode {
   perc?: Tone.MembraneSynth;
   shaker?: Tone.NoiseSynth;
   fx: Tone.ToneAudioNode[];
+}
+
+interface VocalTrackNode {
+  player: Tone.Player;
+  hpFilter: Tone.Filter;
+  compressor: Tone.Compressor;
+  pitchShift: Tone.PitchShift;
+  delay: Tone.PingPongDelay;
+  reverb: Tone.Reverb;
+  channel: Tone.Channel;
+  meter: Tone.Meter;
 }
 
 const VALID_STYLES: GrooveStyle[] = ['afro_house', 'disco', 'melodic_techno', 'live_drums'];
@@ -104,6 +116,7 @@ const VALID_CUSTOM_INSTRUMENTS: CustomInstrument[] = [
   'brass_stabs',
   'percussion',
   'counter_melody',
+  'vocal_choir',
 ];
 const VALID_CUSTOM_PATTERNS: CustomTrackPattern[] = [
   'arp_up',
@@ -114,6 +127,8 @@ const VALID_CUSTOM_PATTERNS: CustomTrackPattern[] = [
   'offbeat_stabs',
   'poly_perc',
   'melodic_counter',
+  'choir_swell',
+  'vocal_chops',
 ];
 
 const CUSTOM_INSTRUMENT_DEFAULTS: Record<
@@ -126,6 +141,7 @@ const CUSTOM_INSTRUMENT_DEFAULTS: Record<
   brass_stabs: { label: 'Brass Stabs', pattern: 'offbeat_stabs', effects: ['reverb'], volumeDb: -6 },
   percussion: { label: 'Percussion', pattern: 'poly_perc', effects: ['reverb'], volumeDb: -4 },
   counter_melody: { label: 'Counter Lead', pattern: 'melodic_counter', effects: ['delay', 'reverb'], volumeDb: -7 },
+  vocal_choir: { label: 'Vocal Choir', pattern: 'choir_swell', effects: ['formant', 'chorus', 'reverb'], volumeDb: -5 },
 };
 
 function cloneState(state: StudioState): StudioState {
@@ -150,6 +166,7 @@ function cloneState(state: StudioState): StudioState {
       effects: [...t.effects],
       ...(t.notes ? { notes: t.notes.map((n) => ({ ...n })) } : {}),
     })),
+    vocalTracks: state.vocalTracks.map((v) => ({ ...v })),
   };
 }
 
@@ -160,6 +177,8 @@ export class StudioAudioEngine {
   private state: StudioState = cloneState(INITIAL_STUDIO_STATE);
   private callbacks: EngineCallbacks = {};
   private customNodes = new Map<string, CustomTrackNode>();
+  private vocalNodes = new Map<string, VocalTrackNode>();
+  private countInSynth: Tone.MembraneSynth | null = null;
 
   // Transport clock counters
   private totalSteps = 0;
@@ -268,6 +287,17 @@ export class StudioAudioEngine {
     const out: Record<string, number> = {};
     if (!this.isPlaying) return out;
     this.customNodes.forEach((node, id) => {
+      const val = node.meter.getValue();
+      const db = Array.isArray(val) ? val[0] : val;
+      out[id] = !Number.isFinite(db) || db <= -60 ? 0 : Math.max(0, Math.min(1, (db + 54) / 54));
+    });
+    return out;
+  }
+
+  public getVocalTrackLevels(): Record<string, number> {
+    const out: Record<string, number> = {};
+    if (!this.isPlaying) return out;
+    this.vocalNodes.forEach((node, id) => {
       const val = node.meter.getValue();
       const db = Array.isArray(val) ? val[0] : val;
       out[id] = !Number.isFinite(db) || db <= -60 ? 0 : Math.max(0, Math.min(1, (db + 54) / 54));
@@ -465,6 +495,15 @@ export class StudioAudioEngine {
     });
     this.leadSynth.chain(this.leadDelay, this.leadReverb, this.channels.lead);
 
+    // Subtle studio count-in click for Live Vocal Loop Recorder
+    this.countInSynth = new Tone.MembraneSynth({
+      pitchDecay: 0.012,
+      octaves: 1.5,
+      oscillator: { type: 'sine' },
+      envelope: { attack: 0.001, decay: 0.05, sustain: 0, release: 0.02 },
+      volume: -10,
+    }).toDestination();
+
     // Apply initial presets and transport settings
     const transport = Tone.getTransport();
     transport.bpm.value = this.state.bpm;
@@ -531,6 +570,13 @@ export class StudioAudioEngine {
     Tone.getDraw().cancel(0);
     this.harmonySynth?.releaseAll();
     this.customNodes.forEach((node) => node.poly?.releaseAll());
+    this.vocalNodes.forEach((node) => {
+      try {
+        node.player.stop();
+      } catch {
+        // Ignore if already stopped
+      }
+    });
     this.totalSteps = 0;
     this.bar = 0;
     this.beat = 0;
@@ -660,6 +706,200 @@ export class StudioAudioEngine {
     this.emitState();
   }
 
+  public async playCountInClick(isDownbeat: boolean): Promise<void> {
+    if (!this.initialized) {
+      await this.init();
+    } else if (Tone.getContext().state !== 'running') {
+      await Tone.start();
+    }
+    try {
+      this.countInSynth?.triggerAttackRelease(isDownbeat ? 'G5' : 'C5', '32n', Tone.now(), isDownbeat ? 0.7 : 0.45);
+    } catch {
+      // Ignore transient click warning
+    }
+  }
+
+  public async addVocalTrackFromAudioBuffer(
+    audioBuffer: AudioBuffer,
+    meta: {
+      name: string;
+      source: 'recorded' | 'tts';
+      bars: 2 | 4;
+      phrase?: string;
+      voice?: string;
+      pitchSemitones?: number;
+      volumeDb?: number;
+    },
+  ): Promise<VocalTrack> {
+    if (!this.initialized) {
+      await this.init();
+    } else if (Tone.getContext().state !== 'running') {
+      await Tone.start();
+    }
+
+    // Limit to 4 concurrent vocal audio tracks; replace oldest if full
+    if (this.state.vocalTracks.length >= 4) {
+      const oldest = this.state.vocalTracks.shift();
+      if (oldest) this.disposeVocalTrackNode(oldest.id);
+    }
+
+    const pitchSemitones = Math.max(-12, Math.min(12, Math.round(meta.pitchSemitones ?? 0)));
+    const volumeDb = Math.max(-30, Math.min(6, Math.round(meta.volumeDb ?? -1)));
+    const track: VocalTrack = {
+      id: `vocal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: meta.name.trim() || (meta.source === 'recorded' ? 'Live Vocal' : 'AI Vocal'),
+      source: meta.source,
+      bars: meta.bars,
+      ...(meta.phrase ? { phrase: meta.phrase } : {}),
+      ...(meta.voice ? { voice: meta.voice } : {}),
+      pitchSemitones,
+      fxWet: true,
+      muted: false,
+      solo: false,
+      volumeDb,
+      durationSec: Number(audioBuffer.duration.toFixed(2)),
+    };
+
+    const toneBuf = new Tone.ToneAudioBuffer(audioBuffer);
+    const player = new Tone.Player({
+      url: toneBuf,
+      loop: false,
+      fadeIn: 0.015,
+      fadeOut: 0.04,
+    });
+    const hpFilter = new Tone.Filter({ type: 'highpass', frequency: 120, rolloff: -12 });
+    const compressor = new Tone.Compressor({
+      threshold: -18,
+      ratio: 4,
+      attack: 0.008,
+      release: 0.14,
+    });
+    const pitchShift = new Tone.PitchShift({
+      pitch: pitchSemitones,
+      windowSize: 0.08,
+      wet: 1,
+    });
+    const delay = new Tone.PingPongDelay({
+      delayTime: '8n.',
+      feedback: 0.26,
+      wet: 0.22,
+    });
+    const reverb = new Tone.Reverb({ decay: 2.6, wet: 0.34 });
+    const channel = new Tone.Channel({ volume: volumeDb });
+    const meter = new Tone.Meter({ smoothing: 0.78 });
+
+    player.chain(hpFilter, compressor, pitchShift, delay, reverb, channel, this.masterGain!);
+    channel.connect(meter);
+
+    await Promise.race([reverb.ready, new Promise<void>((resolve) => setTimeout(resolve, 800))]);
+
+    this.vocalNodes.set(track.id, {
+      player,
+      hpFilter,
+      compressor,
+      pitchShift,
+      delay,
+      reverb,
+      channel,
+      meter,
+    });
+    this.state.vocalTracks.push(track);
+    this.applyMixerState();
+    this.emitState();
+
+    // Preview once immediately if transport is stopped so the user hears their new vocal right away
+    if (!this.isPlaying) {
+      try {
+        player.start(Tone.now() + 0.03);
+      } catch {
+        // Ignore preview error
+      }
+    }
+
+    return { ...track };
+  }
+
+  public async addVocalTrackFromBase64(
+    audioBase64: string,
+    meta: {
+      name: string;
+      source: 'recorded' | 'tts';
+      bars: 2 | 4;
+      phrase?: string;
+      voice?: string;
+      pitchSemitones?: number;
+      volumeDb?: number;
+    },
+  ): Promise<VocalTrack> {
+    if (!this.initialized) {
+      await this.init();
+    }
+    const binary = atob(audioBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const rawCtx = Tone.getContext().rawContext;
+    const decoded = await rawCtx.decodeAudioData(bytes.buffer.slice(0));
+    return this.addVocalTrackFromAudioBuffer(decoded, meta);
+  }
+
+  public setVocalTrackMute(id: string, muted: boolean): void {
+    const v = this.state.vocalTracks.find((t) => t.id === id);
+    if (!v) return;
+    v.muted = muted;
+    this.applyMixerState();
+    this.emitState();
+  }
+
+  public setVocalTrackSolo(id: string, solo: boolean): void {
+    const v = this.state.vocalTracks.find((t) => t.id === id);
+    if (!v) return;
+    v.solo = solo;
+    this.applyMixerState();
+    this.emitState();
+  }
+
+  public setVocalTrackVolume(id: string, volumeDb: number): void {
+    const v = this.state.vocalTracks.find((t) => t.id === id);
+    if (!v) return;
+    v.volumeDb = Math.max(-30, Math.min(6, volumeDb));
+    this.applyMixerState();
+    this.emitState();
+  }
+
+  public setVocalTrackPitch(id: string, semitones: number): void {
+    const v = this.state.vocalTracks.find((t) => t.id === id);
+    if (!v) return;
+    v.pitchSemitones = Math.max(-12, Math.min(12, Math.round(semitones)));
+    const node = this.vocalNodes.get(id);
+    if (node) {
+      node.pitchShift.pitch = v.pitchSemitones;
+    }
+    this.emitState();
+  }
+
+  public setVocalTrackFxWet(id: string, fxWet: boolean): void {
+    const v = this.state.vocalTracks.find((t) => t.id === id);
+    if (!v) return;
+    v.fxWet = fxWet;
+    const node = this.vocalNodes.get(id);
+    if (node) {
+      node.delay.wet.rampTo(fxWet ? 0.22 : 0, 0.08);
+      node.reverb.wet.rampTo(fxWet ? 0.34 : 0.04, 0.08);
+    }
+    this.emitState();
+  }
+
+  public removeVocalTrack(id: string): void {
+    const idx = this.state.vocalTracks.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    this.state.vocalTracks.splice(idx, 1);
+    this.disposeVocalTrackNode(id);
+    this.applyMixerState();
+    this.emitState();
+  }
+
   public dispose(): void {
     this.stop();
     this.stepLoop?.dispose();
@@ -685,7 +925,9 @@ export class StudioAudioEngine {
     this.leadSynth?.dispose();
     this.leadDelay?.dispose();
     this.leadReverb?.dispose();
+    this.countInSynth?.dispose();
     this.customNodes.forEach((_, id) => this.disposeCustomTrackNode(id));
+    this.vocalNodes.forEach((_, id) => this.disposeVocalTrackNode(id));
     if (this.channels) {
       Object.values(this.channels).forEach((ch) => ch.dispose());
     }
@@ -744,6 +986,11 @@ export class StudioAudioEngine {
       this.triggerCustomTracks(time, currentBar, currentStep, activeChordSymbol);
     } catch (err) {
       console.warn('[Helium Studio] Custom track trigger warning:', err);
+    }
+    try {
+      this.triggerVocalTracks(time, currentBar, currentStep);
+    } catch (err) {
+      console.warn('[Helium Studio] Vocal track trigger warning:', err);
     }
 
     // Sync UI telemetry on Tone.Draw so React updates align with audio clock
@@ -941,6 +1188,10 @@ export class StudioAudioEngine {
           if (target === 'all' || target === 'custom') {
             this.state.customTracks.forEach((t) => this.disposeCustomTrackNode(t.id));
             this.state.customTracks = [];
+            if (target === 'all') {
+              this.state.vocalTracks.forEach((v) => this.disposeVocalTrackNode(v.id));
+              this.state.vocalTracks = [];
+            }
           } else {
             const matchIdx = this.state.customTracks.findIndex(
               (t) =>
@@ -953,6 +1204,19 @@ export class StudioAudioEngine {
             if (matchIdx >= 0) {
               const [removed] = this.state.customTracks.splice(matchIdx, 1);
               this.disposeCustomTrackNode(removed.id);
+            } else {
+              const vocalIdx = this.state.vocalTracks.findIndex(
+                (v) =>
+                  v.id.toLowerCase() === target ||
+                  v.name.toLowerCase().includes(target) ||
+                  target.includes('vocal') ||
+                  target.includes('voice') ||
+                  (v.phrase && v.phrase.toLowerCase().includes(target)),
+              );
+              if (vocalIdx >= 0) {
+                const [removedVocal] = this.state.vocalTracks.splice(vocalIdx, 1);
+                this.disposeVocalTrackNode(removedVocal.id);
+              }
             }
           }
           this.applyMixerState();
@@ -993,6 +1257,21 @@ export class StudioAudioEngine {
               if (typeof action.params.solo === 'boolean') custom.solo = action.params.solo;
               if (typeof action.params.volumeDb === 'number' && Number.isFinite(action.params.volumeDb)) {
                 custom.volumeDb = Math.max(-36, Math.min(6, action.params.volumeDb));
+              }
+            } else {
+              const vocal = this.state.vocalTracks.find(
+                (v) =>
+                  v.id.toLowerCase() === target ||
+                  v.name.toLowerCase().includes(target) ||
+                  target.includes('vocal') ||
+                  target.includes('voice'),
+              );
+              if (vocal) {
+                if (typeof action.params.muted === 'boolean') vocal.muted = action.params.muted;
+                if (typeof action.params.solo === 'boolean') vocal.solo = action.params.solo;
+                if (typeof action.params.volumeDb === 'number' && Number.isFinite(action.params.volumeDb)) {
+                  vocal.volumeDb = Math.max(-30, Math.min(6, action.params.volumeDb));
+                }
               }
             }
           }
@@ -1507,6 +1786,34 @@ export class StudioAudioEngine {
         node.shaker = shaker;
         break;
       }
+      case 'vocal_choir': {
+        // Warm Ooh/Aah parallel formant filter bank (F1/F2/F3) + Chorus + lush Reverb
+        const f1 = new Tone.Filter({ type: 'bandpass', frequency: 520, Q: 4.2 });
+        const f2 = new Tone.Filter({ type: 'bandpass', frequency: 1120, Q: 5.0 });
+        const f3 = new Tone.Filter({ type: 'bandpass', frequency: 2450, Q: 5.8 });
+        const formantSum = new Tone.Gain(1.7);
+        const chorus = new Tone.Chorus({ frequency: 1.4, delayTime: 3.8, depth: 0.55, wet: 0.5 }).start();
+        const reverb = new Tone.Reverb({ decay: 3.4, wet: 0.48 });
+        const poly = new Tone.PolySynth(Tone.Synth, {
+          oscillator: { type: 'fatsawtooth', count: 3, spread: 18 },
+          envelope:
+            track.pattern === 'vocal_chops'
+              ? { attack: 0.015, decay: 0.16, sustain: 0.35, release: 0.24 }
+              : { attack: 0.28, decay: 0.5, sustain: 0.8, release: 1.25 },
+          volume: -10,
+        });
+        poly.maxPolyphony = 8;
+        poly.connect(f1);
+        poly.connect(f2);
+        poly.connect(f3);
+        f1.connect(formantSum);
+        f2.connect(formantSum);
+        f3.connect(formantSum);
+        formantSum.chain(chorus, reverb, channel);
+        fx.push(f1, f2, f3, formantSum, chorus, reverb);
+        node.poly = poly;
+        break;
+      }
       case 'counter_melody':
       default: {
         const delay = new Tone.PingPongDelay({ delayTime: '8n', feedback: 0.28, wet: 0.26 });
@@ -1624,6 +1931,29 @@ export class StudioAudioEngine {
           }
           break;
         }
+        case 'vocal_choir': {
+          if (!node.poly) break;
+          if (track.pattern === 'vocal_chops') {
+            // Syncopated house vocal chops harmonized to the chord
+            const chopSteps: Record<number, { dur: string; vel: number; high?: boolean }> = {
+              0: { dur: '8n', vel: 0.78 },
+              3: { dur: '16n', vel: 0.68, high: true },
+              6: { dur: '8n', vel: 0.82 },
+              10: { dur: '8n', vel: 0.74, high: true },
+              14: { dur: '16n', vel: 0.8 },
+            };
+            const ev = chopSteps[step];
+            if (ev) {
+              node.poly.set({ envelope: { attack: 0.015, decay: 0.16, sustain: 0.35, release: 0.24 } });
+              const notes = ev.high ? upperVoiced.slice(0, 3) : voiced.slice(0, 3);
+              node.poly.triggerAttackRelease(notes, ev.dur, time, ev.vel);
+            }
+          } else if (step === 0) {
+            node.poly.set({ envelope: { attack: 0.28, decay: 0.5, sustain: 0.8, release: 1.25 } });
+            node.poly.triggerAttackRelease(voiced.slice(0, 4), '1m', time, 0.64);
+          }
+          break;
+        }
         case 'counter_melody': {
           if (!node.mono) break;
           if (track.notes && track.notes.length > 0) {
@@ -1659,12 +1989,51 @@ export class StudioAudioEngine {
     }
   }
 
+  private disposeVocalTrackNode(id: string): void {
+    const node = this.vocalNodes.get(id);
+    if (!node) return;
+    try {
+      node.player.stop();
+      node.player.dispose();
+      node.hpFilter.dispose();
+      node.compressor.dispose();
+      node.pitchShift.dispose();
+      node.delay.dispose();
+      node.reverb.dispose();
+      node.meter.dispose();
+      node.channel.dispose();
+    } catch {
+      // Ignore already-disposed Tone nodes
+    }
+    this.vocalNodes.delete(id);
+  }
+
+  private triggerVocalTracks(time: number, bar: number, step: number): void {
+    if (step !== 0 || this.state.vocalTracks.length === 0) return;
+
+    for (const track of this.state.vocalTracks) {
+      if (bar % track.bars !== 0) continue;
+      const node = this.vocalNodes.get(track.id);
+      if (!node || !node.player.loaded) continue;
+
+      const loopDurSec = track.bars * 4 * (60 / this.state.bpm) - 0.03;
+      const playDur = Math.min(node.player.buffer.duration, Math.max(0.25, loopDurSec));
+      try {
+        node.player.stop(time);
+      } catch {
+        // Ignore if player wasn't running
+      }
+      node.player.start(time, 0, playDur);
+    }
+  }
+
   private applyMixerState(): void {
     const coreSolo = (Object.values(this.state.tracks) as Array<{ solo: boolean }>).some(
       (t) => t.solo,
     );
     const customSolo = this.state.customTracks.some((t) => t.solo);
-    const anySolo = coreSolo || customSolo;
+    const vocalSolo = this.state.vocalTracks.some((v) => v.solo);
+    const anySolo = coreSolo || customSolo || vocalSolo;
 
     if (this.channels) {
       (Object.keys(this.channels) as TrackId[]).forEach((track) => {
@@ -1680,6 +2049,13 @@ export class StudioAudioEngine {
       if (!node) continue;
       node.channel.volume.rampTo(track.volumeDb, 0.04);
       node.channel.mute = track.muted || (anySolo && !track.solo);
+    }
+
+    for (const vocal of this.state.vocalTracks) {
+      const node = this.vocalNodes.get(vocal.id);
+      if (!node) continue;
+      node.channel.volume.rampTo(vocal.volumeDb, 0.04);
+      node.channel.mute = vocal.muted || (anySolo && !vocal.solo);
     }
   }
 
@@ -1798,6 +2174,9 @@ export class StudioAudioEngine {
   private resolveCustomInstrument(raw: string): CustomInstrument {
     const clean = String(raw || '').toLowerCase().replace(/[\s-]+/g, '_');
     if ((VALID_CUSTOM_INSTRUMENTS as string[]).includes(clean)) return clean as CustomInstrument;
+    if (clean.includes('vocal') || clean.includes('choir') || clean.includes('voice') || clean.includes('vox')) {
+      return 'vocal_choir';
+    }
     if (clean.includes('arp')) return 'arpeggiator';
     if (clean.includes('string') || clean.includes('pad') || clean.includes('violin') || clean.includes('synth_pad')) {
       return 'strings_pad';
@@ -1820,6 +2199,10 @@ export class StudioAudioEngine {
   private resolveCustomPattern(raw: string, fallback: CustomTrackPattern): CustomTrackPattern {
     const clean = String(raw || '').toLowerCase().replace(/[\s-]+/g, '_');
     if ((VALID_CUSTOM_PATTERNS as string[]).includes(clean)) return clean as CustomTrackPattern;
+    if (clean.includes('vocal_chop') || (clean.includes('vocal') && clean.includes('chop'))) {
+      return 'vocal_chops';
+    }
+    if (clean.includes('choir')) return 'choir_swell';
     if (clean.includes('down')) return 'arp_down';
     if (clean.includes('bounce') || clean.includes('16')) return 'arp_bounce';
     if (clean.includes('arp')) return 'arp_up';
