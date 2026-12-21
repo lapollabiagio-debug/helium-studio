@@ -18,7 +18,7 @@ export type HarmonyPreset = 'organ_leslie' | 'warm_pad' | 'rhodes' | 'pluck';
 
 export type BassPreset = 'analog_sub' | 'acid_303' | 'disco_finger' | 'reese_warm';
 
-export type LeadPreset = 'analog_lead' | 'bell_synth' | 'flute_synth' | 'acid_lead';
+export type LeadPreset = 'analog_lead' | 'bell_synth' | 'flute_synth' | 'acid_lead' | 'organ_lead';
 
 export type BassVibe =
   | 'afro_bounce'

@@ -49,7 +49,7 @@ Supported action types and exact parameter semantics:
    - params.preset:
      • For harmony: "organ_leslie" | "warm_pad" | "rhodes" | "pluck"
      • For bass: "analog_sub" | "acid_303" | "disco_finger" | "reese_warm"
-     • For lead: "analog_lead" | "bell_synth" | "flute_synth" | "acid_lead"
+     • For lead: "analog_lead" | "bell_synth" | "flute_synth" | "acid_lead" | "organ_lead"
      • For drums: "afro_perc" | "disco_vintage" | "techno_punch" | "acoustic_live" | "808" | "909"
    - params.effects: array of effect tags such as ["leslie", "phaser", "reverb", "chorus", "delay", "warm_saturation"]
 7. "drums.set_kit"

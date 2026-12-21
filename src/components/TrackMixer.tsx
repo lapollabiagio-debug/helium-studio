@@ -594,24 +594,29 @@ export function TrackMixer({
               id="select-lead-preset"
               className="studio-select"
               value={state.lead.preset}
-              onChange={(e) =>
+              onChange={(e) => {
+                const preset = e.target.value as LeadPreset;
                 onQuickAction(
                   {
                     type: 'voice_engine',
                     params: {
                       track: 'lead',
-                      preset: e.target.value as LeadPreset,
-                      effects: ['delay', 'reverb'],
+                      preset,
+                      effects:
+                        preset === 'organ_lead'
+                          ? ['leslie', 'phaser', 'reverb']
+                          : ['delay', 'reverb'],
                     },
                   },
-                  `Lead Synth -> ${e.target.value}`,
-                )
-              }
+                  `Lead Synth -> ${preset}`,
+                );
+              }}
             >
               <option value="bell_synth">bell_synth</option>
               <option value="analog_lead">analog_lead</option>
               <option value="flute_synth">flute_synth</option>
               <option value="acid_lead">acid_lead</option>
+              <option value="organ_lead">organ_lead</option>
             </select>
           </div>
 

@@ -86,6 +86,7 @@ const VALID_LEAD_PRESETS: LeadPreset[] = [
   'bell_synth',
   'flute_synth',
   'acid_lead',
+  'organ_lead',
 ];
 const VALID_BASS_VIBES: BassVibe[] = [
   'afro_bounce',
@@ -228,6 +229,8 @@ export class StudioAudioEngine {
 
   // Track 4: Lead / Melody
   private leadSynth: Tone.MonoSynth | null = null;
+  private leadPhaser: Tone.Phaser | null = null;
+  private leadRotary: Tone.Tremolo | null = null;
   private leadDelay: Tone.PingPongDelay | null = null;
   private leadReverb: Tone.Reverb | null = null;
 
@@ -477,6 +480,15 @@ export class StudioAudioEngine {
     );
 
     // --- Track 4: Lead / Melody ---
+    this.leadPhaser = new Tone.Phaser({
+      frequency: 0.7,
+      octaves: 2.8,
+      stages: 8,
+      Q: 6,
+      baseFrequency: 380,
+      wet: 0,
+    });
+    this.leadRotary = new Tone.Tremolo({ frequency: 6.0, depth: 0.62, spread: 180, wet: 0 }).start();
     this.leadDelay = new Tone.PingPongDelay({ delayTime: '8n.', feedback: 0.32, wet: 0.26 });
     this.leadReverb = new Tone.Reverb({ decay: 2.4, wet: 0.28 });
     this.leadSynth = new Tone.MonoSynth({
@@ -493,7 +505,13 @@ export class StudioAudioEngine {
       },
       volume: -8,
     });
-    this.leadSynth.chain(this.leadDelay, this.leadReverb, this.channels.lead);
+    this.leadSynth.chain(
+      this.leadPhaser,
+      this.leadRotary,
+      this.leadDelay,
+      this.leadReverb,
+      this.channels.lead,
+    );
 
     // Subtle studio count-in click for Live Vocal Loop Recorder
     this.countInSynth = new Tone.MembraneSynth({
@@ -923,6 +941,8 @@ export class StudioAudioEngine {
     this.harmonyDelay?.dispose();
     this.harmonyReverb?.dispose();
     this.leadSynth?.dispose();
+    this.leadPhaser?.dispose();
+    this.leadRotary?.dispose();
     this.leadDelay?.dispose();
     this.leadReverb?.dispose();
     this.countInSynth?.dispose();
@@ -1610,7 +1630,20 @@ export class StudioAudioEngine {
   private applyLeadVoice(preset: LeadPreset, effects: string[]): void {
     if (!this.leadSynth || !this.leadDelay || !this.leadReverb) return;
 
+    const wantLeslie = effects.some((e) => e.includes('leslie') || e.includes('rotary'));
+    const wantPhaser = effects.some((e) => e.includes('phaser'));
+
     switch (preset) {
+      case 'organ_lead':
+        this.leadSynth.set({
+          oscillator: { type: 'fatsawtooth', count: 3, spread: 14 },
+          envelope: { attack: 0.006, decay: 0.08, sustain: 0.88, release: 0.14 },
+          filter: { Q: 1.4, type: 'lowpass', rolloff: -12 },
+          filterEnvelope: { baseFrequency: 1750, octaves: 1.3, decay: 0.15 },
+        });
+        this.leadRotary?.wet.rampTo(0.68, 0.08);
+        this.leadPhaser?.wet.rampTo(wantPhaser ? 0.65 : 0.32, 0.08);
+        break;
       case 'acid_lead':
         this.leadSynth.set({
           oscillator: { type: 'sawtooth' },
@@ -1618,6 +1651,8 @@ export class StudioAudioEngine {
           filter: { Q: 6, type: 'lowpass', rolloff: -24 },
           filterEnvelope: { baseFrequency: 450, octaves: 3.4, decay: 0.18 },
         });
+        this.leadRotary?.wet.rampTo(wantLeslie ? 0.55 : 0, 0.08);
+        this.leadPhaser?.wet.rampTo(wantPhaser ? 0.55 : 0, 0.08);
         break;
       case 'flute_synth':
         this.leadSynth.set({
@@ -1626,6 +1661,8 @@ export class StudioAudioEngine {
           filter: { Q: 1.2, type: 'lowpass', rolloff: -12 },
           filterEnvelope: { baseFrequency: 1100, octaves: 1.5, decay: 0.3 },
         });
+        this.leadRotary?.wet.rampTo(wantLeslie ? 0.5 : 0, 0.08);
+        this.leadPhaser?.wet.rampTo(wantPhaser ? 0.45 : 0, 0.08);
         break;
       case 'analog_lead':
         this.leadSynth.set({
@@ -1634,6 +1671,8 @@ export class StudioAudioEngine {
           filter: { Q: 2.5, type: 'lowpass', rolloff: -24 },
           filterEnvelope: { baseFrequency: 520, octaves: 2.8, decay: 0.22 },
         });
+        this.leadRotary?.wet.rampTo(wantLeslie ? 0.55 : 0, 0.08);
+        this.leadPhaser?.wet.rampTo(wantPhaser ? 0.55 : 0, 0.08);
         break;
       case 'bell_synth':
       default:
@@ -1643,11 +1682,13 @@ export class StudioAudioEngine {
           filter: { Q: 1.8, type: 'lowpass', rolloff: -12 },
           filterEnvelope: { baseFrequency: 780, octaves: 2.4, decay: 0.24 },
         });
+        this.leadRotary?.wet.rampTo(wantLeslie ? 0.55 : 0, 0.08);
+        this.leadPhaser?.wet.rampTo(wantPhaser ? 0.5 : 0, 0.08);
         break;
     }
 
     const hasDry = effects.some((e) => e.includes('dry'));
-    this.leadDelay.wet.rampTo(hasDry ? 0.05 : 0.28, 0.08);
+    this.leadDelay.wet.rampTo(hasDry ? 0.05 : preset === 'organ_lead' ? 0.2 : 0.28, 0.08);
     this.leadReverb.wet.rampTo(hasDry ? 0.1 : 0.3, 0.08);
   }
 
@@ -2112,6 +2153,9 @@ export class StudioAudioEngine {
   private resolveLeadPreset(raw: string): LeadPreset {
     const clean = String(raw || '').toLowerCase().replace(/[\s-]+/g, '_');
     if ((VALID_LEAD_PRESETS as string[]).includes(clean)) return clean as LeadPreset;
+    if (clean.includes('organ') || clean.includes('leslie') || clean.includes('hammond') || clean.includes('b3')) {
+      return 'organ_lead';
+    }
     if (clean.includes('acid') || clean.includes('saw')) return 'acid_lead';
     if (clean.includes('flute') || clean.includes('breath') || clean.includes('soft')) {
       return 'flute_synth';

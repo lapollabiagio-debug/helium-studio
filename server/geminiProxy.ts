@@ -29,7 +29,7 @@ Supported action types and exact parameter semantics:
    - params.preset:
      • For harmony: "organ_leslie" | "warm_pad" | "rhodes" | "pluck"
      • For bass: "analog_sub" | "acid_303" | "disco_finger" | "reese_warm"
-     • For lead: "analog_lead" | "bell_synth" | "flute_synth" | "acid_lead"
+     • For lead: "analog_lead" | "bell_synth" | "flute_synth" | "acid_lead" | "organ_lead"
      • For drums: "afro_perc" | "disco_vintage" | "techno_punch" | "acoustic_live" | "808" | "909"
    - params.effects: array of effect tags such as ["leslie", "phaser", "reverb", "chorus", "delay", "warm_saturation"]
 7. "drums.set_kit"
@@ -67,6 +67,7 @@ Rules:
 - Emit ALL actions implied by the user's request in a single turn (for example, "Switch to a disco groove at 120 BPM and add a funky guitar track" emits compose.set_style, compose.set_bpm, and tracks.add).
 - "Go live drums" -> emit compose.set_style ({ style: "live_drums" }) AND drums.set_kit ({ kit: "acoustic_live" }).
 - "Swap the keys to an organ with a Leslie speaker and phaser" -> emit voice_engine ({ track: "harmony", preset: "organ_leslie", effects: ["leslie", "phaser", "reverb"] }) and optionally compose.generate_harmony ({ voicings: "jazz_extended", rhythm: "organ_comp" }) if appropriate.
+- "Change the lead to an organ" -> emit voice_engine ({ track: "lead", preset: "organ_lead", effects: ["leslie", "phaser", "reverb"] }).
 - When the user asks for "vocal choir", "ooh/aah choir", or "vocal chops", emit tracks.add with instrument "vocal_choir" (pattern "vocal_chops" if they mention chops, else "choir_swell").
 - When the user asks for a spoken vocal, house vocal drop, vocal sample/phrase/hook saying words (e.g. "add an AI vocal saying feel the rhythm"), emit vocals.generate_drop!
 - When the user says "Add a ...", "Layer in ...", or "Bring in ..." a new instrument (guitar, arp, strings, brass, percussion, counter melody, vocal choir), emit tracks.add!

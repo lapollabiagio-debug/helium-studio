@@ -174,18 +174,25 @@ export function runOfflineDemoParser(
     });
   }
 
-  // Harmony voice engines
+  // Harmony & Lead voice engines
   if (lower.includes('organ') || lower.includes('leslie') || lower.includes('hammond')) {
     const effects = ['leslie', 'reverb'];
     if (lower.includes('phaser')) effects.push('phaser');
-    actions.push({
-      type: 'voice_engine',
-      params: { track: 'harmony', preset: 'organ_leslie', effects },
-    });
-    actions.push({
-      type: 'compose.generate_harmony',
-      params: { voicings: 'jazz_extended', rhythm: 'organ_comp' },
-    });
+    if (lower.includes('lead') || lower.includes('melody')) {
+      actions.push({
+        type: 'voice_engine',
+        params: { track: 'lead', preset: 'organ_lead', effects },
+      });
+    } else {
+      actions.push({
+        type: 'voice_engine',
+        params: { track: 'harmony', preset: 'organ_leslie', effects },
+      });
+      actions.push({
+        type: 'compose.generate_harmony',
+        params: { voicings: 'jazz_extended', rhythm: 'organ_comp' },
+      });
+    }
   } else if (lower.includes('pad') || lower.includes('warm pad')) {
     actions.push({
       type: 'voice_engine',
